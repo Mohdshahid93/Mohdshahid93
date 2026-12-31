@@ -15,6 +15,7 @@ APP_URL = os.environ.get("APP_URL", "https://mohdshahid93-1.onrender.com").strip
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "PRIVE_Wallet_2027_Secure_91xK7p").strip()
 DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
 SUPPORT_USERNAME = "@privein"
+BANNER_FILENAME = "file_000000004bec921196a05ca2f53bab65.png"
 
 # Supported assets (public metadata)
 SUPPORTED_ASSETS = [
@@ -27,7 +28,12 @@ SUPPORTED_ASSETS = [
     {"symbol": "BNB",  "name": "BNB", "networks": ["BEP20"], "price_usd": 0.0},
 ]
 
-app = Flask(__name__)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app = Flask(
+    __name__,
+    static_folder=os.path.join(BASE_DIR, "static"),
+    static_url_path="/static"
+)
 
 # =========================
 # DATABASE SETUP (SQLite)
@@ -48,8 +54,8 @@ def init_db():
         username TEXT,
         first_name TEXT,
         prive_id TEXT UNIQUE,
-        status TEXT DEFAULT 'active', -- active, restricted, under_review, blacklisted
-        kyc_status TEXT DEFAULT 'Not Started', -- Not Started, Pending, Under Review, Approved, Rejected, Action Required, Expired
+        status TEXT DEFAULT 'active',
+        kyc_status TEXT DEFAULT 'Not Started',
         security_ref TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
@@ -79,7 +85,7 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         prive_id TEXT NOT NULL,
         ref_id TEXT UNIQUE NOT NULL,
-        tx_type TEXT NOT NULL, -- deposit, withdrawal, reserve, release
+        tx_type TEXT NOT NULL,
         asset TEXT NOT NULL,
         network TEXT,
         amount REAL NOT NULL,
@@ -141,12 +147,11 @@ def init_db():
         code TEXT UNIQUE NOT NULL,
         name TEXT NOT NULL,
         description TEXT,
-        status TEXT DEFAULT 'coming_soon', -- active, coming_soon
+        status TEXT DEFAULT 'coming_soon',
         url TEXT
     );
     """)
 
-    # Seed default Mini Apps
     apps_seed = [
         ("prive_wallet", "💼 PRIVE Wallet", "Manage your digital assets.", "active", APP_URL),
         ("prive_mart", "🛍️ PRIVE Mart", "Coming Soon", "coming_soon", ""),
@@ -281,8 +286,6 @@ def get_or_create_deposit_address(prive_id, asset, network):
         conn.close()
         return row["address"]
 
-    # NOTE: Production mein yahan custody provider API se real address allocate hoga.
-    # Private keys kabhi code/env mein store nahi karni hain.
     digest = hashlib.sha256(f"{prive_id}:{asset}:{network}".encode()).hexdigest()[:24]
     placeholder = f"T{digest[:10]}...{digest[-6:]}" if network == "TRC20" else f"0x{digest[:8]}...{digest[-6:]}"
     conn.execute(
@@ -368,7 +371,6 @@ def check_access(chat_id, telegram_id, require_id=True):
 # COMMAND HANDLERS (12 Commands)
 # =========================
 def handle_start(chat_id, tg_user):
-    # Purana reply keyboard hatao
     send_message(chat_id, "🔄 Updating menu...", {"remove_keyboard": True})
 
     user = get_user(tg_user["id"])
@@ -385,7 +387,7 @@ def handle_start(chat_id, tg_user):
             "🆔 <b>Create PRIVE ID</b>\nSet up your PRIVE account in seconds.\n\n"
             "🛡️ Private. Connected. Built for you"
         )
-        banner_url = f"{APP_URL}/static/file_000000004bec921196a05ca2f53bab65.png"
+        banner_url = f"{APP_URL}/static/{BANNER_FILENAME}"
         res = send_photo(chat_id, banner_url, caption, kb_guest_welcome())
         if not res.get("ok"):
             send_message(chat_id, caption, kb_guest_welcome())
@@ -455,7 +457,6 @@ def handle_withdraw(chat_id, tg_id):
     user, state = check_access(chat_id, tg_id, require_id=True)
     if state != "active":
         return
-    # Option A: KYC mandatory before withdrawal
     if user["kyc_status"] != "Approved":
         kb = {
             "inline_keyboard": [
@@ -546,4 +547,11 @@ def handle_sessions(chat_id, tg_id):
         lines.append("No active sessions recorded.")
     for r in rows:
         lines.append(f"• <b>{r['device']}</b> ({r['platform']}) — {r['status']}\n  Last active: {r['last_active']}")
-    kb = {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}, {"text": "⬅️ Back", "callb
+    kb = {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}, {"text": "⬅️ Back", "callback_data": "open_security"}]]}
+    send_message(chat_id, "\n".join(lines), kb)
+
+def handle_apps(chat_id):
+    conn = get_db()
+    apps_list = conn.execute("SELECT code, name, description, status, url FROM mini_apps ORDER BY id ASC").fetchall()
+    conn.close()
+    lines = ["
