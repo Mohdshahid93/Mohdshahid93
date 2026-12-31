@@ -1,229 +1,153 @@
-
 import os
+import hmac
+import hashlib
+import json
 import logging
 import requests
-
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, render_template_string, abort
 
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("prive")
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-APP_URL = os.getenv("APP_URL", "").rstrip("/")
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
-
-TELEGRAM_API = f"https://api.telegram.org/bot{BOT_TOKEN}/"
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+APP_URL = os.getenv("APP_URL", "").strip().rstrip("/")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 
 ASSETS = [
-    {"name": "USDT", "network": "TRC20 / ERC20 / BEP20", "balance": "0.00"},
-    {"name": "USDC", "network": "Multi-network", "balance": "0.00"},
-    {"name": "BTC", "network": "Bitcoin", "balance": "0.00"},
-    {"name": "ETH", "network": "Ethereum", "balance": "0.00"},
-    {"name": "SOL", "network": "Solana", "balance": "0.00"},
-    {"name": "TRX", "network": "Tron", "balance": "0.00"},
-    {"name": "BNB", "network": "BNB Chain", "balance": "0.00"},
+    {"symbol": "USDT", "name": "Tether", "balance": "0.00"},
+    {"symbol": "USDC", "name": "USD Coin", "balance": "0.00"},
+    {"symbol": "BTC", "name": "Bitcoin", "balance": "0.00000000"},
+    {"symbol": "ETH", "name": "Ethereum", "balance": "0.00000000"},
+    {"symbol": "SOL", "name": "Solana", "balance": "0.00"},
+    {"symbol": "TRX", "name": "TRON", "balance": "0.00"},
+    {"symbol": "BNB", "name": "BNB", "balance": "0.00000000"},
 ]
 
 MINI_APPS = [
-    {"name": "PRIVE Pay", "status": "Coming Soon"},
-    {"name": "PRIVE Info", "status": "Coming Soon"},
-    {"name": "PRIVE Mart", "status": "Coming Soon"},
+    {"name": "PRIVE Explore", "description": "Explore services in the PRIVE ecosystem.", "status": "Available"},
+    {"name": "PRIVE Pay", "description": "Connected payment experiences.", "status": "Coming soon"},
+    {"name": "PRIVE Mart", "description": "Discover digital products and services.", "status": "Coming soon"},
+    {"name": "PRIVE Info", "description": "Announcements and ecosystem updates.", "status": "Coming soon"},
 ]
 
 
-HTML = """
-<!DOCTYPE html>
-<html>
+def telegram_api(method, payload):
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN is missing from environment variables")
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+    response = requests.post(url, json=payload, timeout=20)
+    response.raise_for_status()
+    data = response.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"Telegram API error: {data}")
+    return data.get("result")
+
+
+def send_message(chat_id, text, reply_markup=None):
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return telegram_api("sendMessage", payload)
+
+
+def main_keyboard():
+    rows = [
+        [{"text": "👛 Open PRIVE Wallet", "web_app": {"url": APP_URL}}],
+        [{"text": "ℹ️ Help", "callback_data": "help"}],
+    ]
+    return {"inline_keyboard": rows}
+
+
+def configure_telegram():
+    if not BOT_TOKEN or not APP_URL or not WEBHOOK_SECRET:
+        log.warning("Bot setup skipped: BOT_TOKEN, APP_URL and WEBHOOK_SECRET are required.")
+        return
+    webhook_url = f"{APP_URL}/telegram/webhook"
+    try:
+        telegram_api("setWebhook", {
+            "url": webhook_url,
+            "secret_token": WEBHOOK_SECRET,
+            "allowed_updates": ["message", "callback_query"],
+            "drop_pending_updates": False
+        })
+        telegram_api("setChatMenuButton", {
+            "menu_button": {
+                "type": "web_app",
+                "text": "Open Wallet",
+                "web_app": {"url": APP_URL}
+            }
+        })
+        log.info("Telegram webhook configured for %s", webhook_url)
+    except Exception:
+        log.exception("Could not configure Telegram webhook")
+
+
+HTML = r"""
+<!doctype html>
+<html lang="en">
 <head>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#080d18">
 <title>PRIVE Wallet</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-* { box-sizing: border-box; }
-body {
-    margin: 0;
-    background: #080d19;
-    color: #ffffff;
-    font-family: Arial, sans-serif;
-}
-header {
-    padding: 25px 20px;
-    border-bottom: 1px solid #1b2940;
-}
-.logo {
-    font-size: 25px;
-    font-weight: bold;
-    letter-spacing: 5px;
-    color: #78aaff;
-}
-.tagline {
-    color: #8492a9;
-    font-size: 12px;
-    margin-top: 7px;
-}
-.container { padding: 20px; }
-.card {
-    background: #111c30;
-    border: 1px solid #22334e;
-    border-radius: 15px;
-    padding: 18px;
-    margin-bottom: 15px;
-}
-h2 { font-size: 19px; }
-.small { color: #8492a9; font-size: 12px; }
-.balance { font-size: 29px; margin: 12px 0; }
-button {
-    background: #234d86;
-    color: white;
-    border: 0;
-    padding: 12px 17px;
-    border-radius: 9px;
-    font-weight: bold;
-}
-.nav {
-    display: flex;
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    background: #101a2b;
-    border-top: 1px solid #22334e;
-    justify-content: space-around;
-    padding: 15px 3px;
-}
-.nav button {
-    background: transparent;
-    color: #9baac1;
-    padding: 8px;
-    font-size: 12px;
-}
-.nav button.active { color: #78aaff; }
-.page { display: none; }
-.page.active { display: block; }
-.item {
-    display: flex;
-    justify-content: space-between;
-    padding: 15px 0;
-    border-bottom: 1px solid #22334e;
-}
-</style>
-</head>
+*{box-sizing:border-box}body{margin:0;background:#080d18;color:#edf2ff;font-family:Arial,sans-serif}
+header{padding:22px 20px;border-bottom:1px solid #22314a;background:#101a2b}
+.logo{font-size:24px;font-weight:800;letter-spacing:4px}.tag{font-size:9px;letter-spacing:2px;color:#8fa4c7;margin-top:4px}
+main{max-width:720px;margin:auto;padding:22px 18px}.eyebrow{font-size:10px;letter-spacing:2px;color:#8398bb}
+h1{font-size:25px;margin:9px 0}.muted{color:#91a0b8;font-size:13px}
+.card{background:linear-gradient(130deg,#182b4a,#101b30);border:1px solid #34496c;border-radius:15px;padding:22px;margin:20px 0}
+.balance{font-size:28px;font-weight:700;margin:13px 0}.actions{display:flex;gap:9px;flex-wrap:wrap}
+button{border:0;border-radius:8px;padding:11px 15px;background:#dce6ff;color:#172440;font-weight:700}
+button.alt{background:#263955;color:#edf2ff}.row{display:flex;justify-content:space-between;align-items:center;padding:15px;border:1px solid #24344b;background:#101c2e;border-radius:10px;margin:8px 0}
+small{display:block;color:#91a0b8;margin-top:4px}.tabs{display:flex;gap:7px;overflow:auto;margin:20px 0}
+.tabs button{white-space:nowrap}.tabs .selected{background:#718dff;color:white}.hide{display:none}
+.notice{font-size:11px;color:#d9c58e;margin-top:14px;line-height:1.5}
+</style></head>
 <body>
-
-<header>
-    <div class="logo">PRIVE</div>
-    <div class="tagline">A Private Digital Ecosystem</div>
-</header>
-
-<div class="container">
-
-<section id="home" class="page active">
-    <div class="card">
-        <div class="small">TOTAL WALLET BALANCE</div>
-        <div class="balance">$0.00</div>
-        <div class="small">Your private digital wallet</div>
-    </div>
-
-    <div class="card">
-        <h2>Welcome to PRIVE</h2>
-        <p class="small">
-        One private ecosystem for your digital assets
-        and connected applications.
-        </p>
-    </div>
-
-    <div class="card">
-        <h2>Wallet Services</h2>
-        <p class="small">Deposit and withdrawal services are not active yet.</p>
-    </div>
-</section>
-
-<section id="assets" class="page">
-    <h2>Your Assets</h2>
-    <div id="assetList"></div>
-</section>
-
-<section id="apps" class="page">
-    <h2>PRIVE Mini Apps</h2>
-    <div id="appList"></div>
-</section>
-
-<section id="account" class="page">
-    <div class="card">
-        <h2>Account</h2>
-        <p class="small">Your PRIVE account information</p>
-        <p>Telegram-linked account</p>
-        <p class="small">Account security features coming soon.</p>
-    </div>
-</section>
-
+<header><div class="logo">PRIVE</div><div class="tag">A PRIVATE DIGITAL ECOSYSTEM</div></header>
+<main>
+<div class="tabs">
+<button class="selected" onclick="page('home',this)">Home</button>
+<button onclick="page('assets',this)">Assets</button>
+<button onclick="page('apps',this)">Mini Apps</button>
+<button onclick="page('account',this)">Account</button>
 </div>
-
-<nav class="nav">
-    <button class="active" onclick="showPage('home',this)">Home</button>
-    <button onclick="showPage('assets',this)">Assets</button>
-    <button onclick="showPage('apps',this)">Mini Apps</button>
-    <button onclick="showPage('account',this)">Account</button>
-</nav>
-
+<section id="home">
+<div class="eyebrow">YOUR DIGITAL ASSETS</div><h1>Welcome to PRIVE</h1><p class="muted">Your digital assets, organised in one place.</p>
+<div class="card"><div class="muted">Wallet balance</div><div class="balance">Demo mode</div><div class="muted">Real balances are not connected yet.</div>
+<div class="actions" style="margin-top:20px"><button onclick="alert('Deposit service is not enabled yet.')">Receive</button><button class="alt" onclick="alert('Withdrawals are not enabled yet.')">Send</button><button class="alt" onclick="alert('Swap is coming soon.')">Swap</button></div></div>
+<h3>Your assets</h3><div id="home-assets"></div>
+</section>
+<section id="assets" class="hide"><h1>Assets</h1><p class="muted">Supported asset list. Balances are placeholders.</p><div id="all-assets"></div></section>
+<section id="apps" class="hide"><h1>PRIVE Mini Apps</h1><p class="muted">Explore experiences inside the PRIVE ecosystem.</p><div id="mini-apps"></div></section>
+<section id="account" class="hide"><h1>Account</h1><div class="row"><div><b>Telegram account</b><small id="tg-user">Checking Telegram session…</small></div></div><div class="row"><div><b>Security & verification</b><small>Backend verification setup required</small></div></div><div class="notice">Never share your Telegram login code, wallet seed phrase or private keys.</div></section>
+</main>
 <script>
-const tg = window.Telegram.WebApp;
-tg.ready();
-tg.expand();
-
-function showPage(id, btn) {
-    document.querySelectorAll('.page').forEach(p =>
-        p.classList.remove('active')
-    );
-    document.getElementById(id).classList.add('active');
-
-    document.querySelectorAll('.nav button').forEach(b =>
-        b.classList.remove('active')
-    );
-    btn.classList.add('active');
-}
-
-fetch('/api/assets')
-.then(r => r.json())
-.then(data => {
-    document.getElementById('assetList').innerHTML =
-    data.map(a => `
-        <div class="card">
-            <div class="item">
-                <strong>${a.name}</strong>
-                <strong>${a.balance}</strong>
-            </div>
-            <div class="small">${a.network}</div>
-        </div>
-    `).join('');
-});
-
-fetch('/api/mini-apps')
-.then(r => r.json())
-.then(data => {
-    document.getElementById('appList').innerHTML =
-    data.map(a => `
-        <div class="card">
-            <strong>${a.name}</strong>
-            <p class="small">${a.status}</p>
-        </div>
-    `).join('');
-});
-</script>
-
-</body>
-</html>
+const tg=window.Telegram?.WebApp;
+if(tg){tg.ready();tg.expand();}
+const assets={{ assets|tojson }};
+const apps={{ apps|tojson }};
+function renderAssets(id){document.getElementById(id).innerHTML=assets.map(a=>`<div class="row"><div><b>${a.symbol}</b><small>${a.name}</small></div><b>${a.balance}</b></div>`).join('')}
+renderAssets('home-assets');renderAssets('all-assets');
+document.getElementById('mini-apps').innerHTML=apps.map(a=>`<div class="row"><div><b>${a.name}</b><small>${a.description}</small></div><small>${a.status}</small></div>`).join('');
+const u=tg?.initDataUnsafe?.user;
+document.getElementById('tg-user').textContent=u?`${u.first_name||''} ${u.last_name||''} · @${u.username||'no username'}`:'Open this page from @privewalletbot';
+function page(id,btn){document.querySelectorAll('main section').forEach(x=>x.classList.add('hide'));document.getElementById(id).classList.remove('hide');document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('selected'));btn.classList.add('selected')}
+</script></body></html>
 """
 
 
 @app.route("/")
 def home():
-    return render_template_string(HTML)
+    return render_template_string(HTML, assets=ASSETS, apps=MINI_APPS)
 
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "online", "project": "PRIVE Wallet"})
+    return jsonify({"status": "ok", "service": "PRIVE Wallet", "bot_configured": bool(BOT_TOKEN)})
 
 
 @app.route("/api/assets")
@@ -236,118 +160,43 @@ def get_mini_apps():
     return jsonify(MINI_APPS)
 
 
-def telegram_call(method, payload):
-    try:
-        response = requests.post(
-            TELEGRAM_API + method,
-            json=payload,
-            timeout=15
-        )
-        response.raise_for_status()
-        return response.json()
-    except Exception:
-        logging.exception("Telegram API error: %s", method)
-        return None
-
-
-def send_message(chat_id, message, keyboard=None):
-    payload = {
-        "chat_id": chat_id,
-        "text": message,
-        "parse_mode": "HTML"
-    }
-
-    if keyboard:
-        payload["reply_markup"] = keyboard
-
-    return telegram_call("sendMessage", payload)
-
-
 @app.route("/telegram/webhook", methods=["POST"])
 def telegram_webhook():
-
     if not WEBHOOK_SECRET:
-        return "Webhook secret missing", 500
-
-    secret = request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token", ""
-    )
-
-    if secret != WEBHOOK_SECRET:
-        return "Unauthorized", 403
+        abort(503)
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(supplied, WEBHOOK_SECRET):
+        abort(403)
 
     update = request.get_json(silent=True) or {}
-    message = update.get("message", {})
+    try:
+        if "message" in update:
+            message = update["message"]
+            chat_id = message["chat"]["id"]
+            text = (message.get("text") or "").strip().lower()
+            if text.startswith("/start"):
+                send_message(
+                    chat_id,
+                    "👋 <b>Welcome to PRIVE Wallet</b>\n\nYour private digital ecosystem. Open the Mini App to explore your wallet interface.",
+                    main_keyboard()
+                )
+            elif text.startswith("/help"):
+                send_message(chat_id, "Available commands:\n/start - Open PRIVE Wallet\n/help - Show help", main_keyboard())
+            else:
+                send_message(chat_id, "Use the button below to open PRIVE Wallet.", main_keyboard())
 
-    chat = message.get("chat", {})
-    chat_id = chat.get("id")
-    text = message.get("text", "")
-
-    if not chat_id:
-        return jsonify({"ok": True})
-
-    if text.startswith("/start"):
-        keyboard = {
-            "inline_keyboard": [[
-                {
-                    "text": "Open PRIVE Wallet",
-                    "web_app": {"url": APP_URL}
-                }
-            ]]
-        }
-
-        send_message(
-            chat_id,
-            "Welcome to <b>PRIVE Wallet</b>.\n\n"
-            "Your private digital ecosystem starts here.",
-            keyboard
-        )
-
-    elif text.startswith("/help"):
-        send_message(
-            chat_id,
-            "<b>PRIVE Wallet Help</b>\n\n"
-            "/start - Open PRIVE Wallet\n"
-            "/help - Show help"
-        )
-
-    else:
-        send_message(
-            chat_id,
-            "Welcome to PRIVE. Type /start to open your wallet."
-        )
-
+        elif "callback_query" in update:
+            callback = update["callback_query"]
+            telegram_api("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            if callback.get("message"):
+                send_message(callback["message"]["chat"]["id"], "Open PRIVE Wallet using the button below.", main_keyboard())
+    except Exception:
+        log.exception("Failed to process Telegram update")
     return jsonify({"ok": True})
 
 
-def configure_telegram():
-    if not BOT_TOKEN or not APP_URL or not WEBHOOK_SECRET:
-        logging.warning("Telegram setup skipped: environment variables missing")
-        return
-
-    result = telegram_call("setWebhook", {
-        "url": APP_URL + "/telegram/webhook",
-        "secret_token": WEBHOOK_SECRET,
-        "drop_pending_updates": False
-    })
-
-    logging.info("Webhook setup result: %s", result)
-
-    telegram_call("setChatMenuButton", {
-        "menu_button": {
-            "type": "web_app",
-            "text": "PRIVE Wallet",
-            "web_app": {"url": APP_URL}
-        }
-    })
-
-
-# Runs when Gunicorn imports this file
+# Gunicorn se start hone par webhook auto-set karne ke liye
 configure_telegram()
 
-
 if __name__ == "__main__":
-    app.run(
-        host="0.0.0.0",
-        port=int(os.environ.get("PORT", 10000))
-    )
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False)
