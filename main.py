@@ -1,202 +1,549 @@
 import os
-import hmac
+import sqlite3
+import secrets
 import hashlib
-import json
-import logging
+from datetime import datetime
+from functools import wraps
 import requests
-from flask import Flask, request, jsonify, render_template_string, abort
+from flask import Flask, request, jsonify, render_template_string
+
+# =========================
+# CONFIG & ENV
+# =========================
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+APP_URL = os.environ.get("APP_URL", "https://mohdshahid93-1.onrender.com").strip().rstrip("/")
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "PRIVE_Wallet_2027_Secure_91xK7p").strip()
+DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
+SUPPORT_USERNAME = "@privein"
+
+# Supported assets (public metadata)
+SUPPORTED_ASSETS = [
+    {"symbol": "USDT", "name": "Tether USD", "networks": ["TRC20", "BEP20", "ERC20", "Polygon"], "price_usd": 1.0},
+    {"symbol": "USDC", "name": "USD Coin", "networks": ["ERC20", "BEP20", "Polygon"], "price_usd": 1.0},
+    {"symbol": "BTC",  "name": "Bitcoin", "networks": ["BTC"], "price_usd": 0.0},
+    {"symbol": "ETH",  "name": "Ethereum", "networks": ["ERC20"], "price_usd": 0.0},
+    {"symbol": "SOL",  "name": "Solana", "networks": ["SOL"], "price_usd": 0.0},
+    {"symbol": "TRX",  "name": "TRON", "networks": ["TRC20"], "price_usd": 0.0},
+    {"symbol": "BNB",  "name": "BNB", "networks": ["BEP20"], "price_usd": 0.0},
+]
 
 app = Flask(__name__)
-logging.basicConfig(level=logging.INFO)
-log = logging.getLogger("prive")
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-APP_URL = os.getenv("APP_URL", "").strip().rstrip("/")
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
+# =========================
+# DATABASE SETUP (SQLite)
+# =========================
+def get_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
 
-ASSETS = [
-    {"symbol": "USDT", "name": "Tether", "balance": "0.00"},
-    {"symbol": "USDC", "name": "USD Coin", "balance": "0.00"},
-    {"symbol": "BTC", "name": "Bitcoin", "balance": "0.00000000"},
-    {"symbol": "ETH", "name": "Ethereum", "balance": "0.00000000"},
-    {"symbol": "SOL", "name": "Solana", "balance": "0.00"},
-    {"symbol": "TRX", "name": "TRON", "balance": "0.00"},
-    {"symbol": "BNB", "name": "BNB", "balance": "0.00000000"},
-]
+def init_db():
+    conn = get_db()
+    cur = conn.cursor()
 
-MINI_APPS = [
-    {"name": "PRIVE Explore", "description": "Explore services in the PRIVE ecosystem.", "status": "Available"},
-    {"name": "PRIVE Pay", "description": "Connected payment experiences.", "status": "Coming soon"},
-    {"name": "PRIVE Mart", "description": "Discover digital products and services.", "status": "Coming soon"},
-    {"name": "PRIVE Info", "description": "Announcements and ecosystem updates.", "status": "Coming soon"},
-]
+    cur.executescript("""
+    CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        telegram_id INTEGER UNIQUE NOT NULL,
+        username TEXT,
+        first_name TEXT,
+        prive_id TEXT UNIQUE,
+        status TEXT DEFAULT 'active', -- active, restricted, under_review, blacklisted
+        kyc_status TEXT DEFAULT 'Not Started', -- Not Started, Pending, Under Review, Approved, Rejected, Action Required, Expired
+        security_ref TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
 
+    CREATE TABLE IF NOT EXISTS wallet_balances (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        prive_id TEXT NOT NULL,
+        asset TEXT NOT NULL,
+        available REAL DEFAULT 0.0,
+        locked REAL DEFAULT 0.0,
+        pending REAL DEFAULT 0.0,
+        UNIQUE(prive_id, asset)
+    );
 
-def telegram_api(method, payload):
+    CREATE TABLE IF NOT EXISTS deposit_addresses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        prive_id TEXT NOT NULL,
+        asset TEXT NOT NULL,
+        network TEXT NOT NULL,
+        address TEXT NOT NULL,
+        status TEXT DEFAULT 'Active',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(prive_id, asset, network)
+    );
+
+    CREATE TABLE IF NOT EXISTS wallet_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        prive_id TEXT NOT NULL,
+        ref_id TEXT UNIQUE NOT NULL,
+        tx_type TEXT NOT NULL, -- deposit, withdrawal, reserve, release
+        asset TEXT NOT NULL,
+        network TEXT,
+        amount REAL NOT NULL,
+        fee REAL DEFAULT 0.0,
+        status TEXT NOT NULL,
+        tx_hash TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS withdrawal_addresses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        prive_id TEXT NOT NULL,
+        asset TEXT NOT NULL,
+        network TEXT NOT NULL,
+        address TEXT NOT NULL,
+        label TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS user_settings (
+        prive_id TEXT PRIMARY KEY,
+        notifications INTEGER DEFAULT 1,
+        language TEXT DEFAULT 'English',
+        appearance TEXT DEFAULT 'Dark',
+        currency TEXT DEFAULT 'USD',
+        privacy_hide_balance INTEGER DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS active_sessions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        prive_id TEXT NOT NULL,
+        device TEXT NOT NULL,
+        platform TEXT DEFAULT 'Telegram',
+        status TEXT DEFAULT 'Active',
+        last_active TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS security_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        telegram_id INTEGER,
+        prive_id TEXT,
+        event_type TEXT NOT NULL,
+        details TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS support_tickets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket_id TEXT UNIQUE NOT NULL,
+        telegram_id INTEGER NOT NULL,
+        prive_id TEXT,
+        category TEXT NOT NULL,
+        status TEXT DEFAULT 'Open',
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS mini_apps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        status TEXT DEFAULT 'coming_soon', -- active, coming_soon
+        url TEXT
+    );
+    """)
+
+    # Seed default Mini Apps
+    apps_seed = [
+        ("prive_wallet", "💼 PRIVE Wallet", "Manage your digital assets.", "active", APP_URL),
+        ("prive_mart", "🛍️ PRIVE Mart", "Coming Soon", "coming_soon", ""),
+        ("prive_play", "🎮 PRIVE Play", "Coming Soon", "coming_soon", ""),
+    ]
+    for code, name, desc, status, url in apps_seed:
+        cur.execute(
+            "INSERT OR IGNORE INTO mini_apps (code, name, description, status, url) VALUES (?, ?, ?, ?, ?)",
+            (code, name, desc, status, url)
+        )
+
+    conn.commit()
+    conn.close()
+
+init_db()
+
+# =========================
+# HELPERS
+# =========================
+def tg_api(method, payload):
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN is missing from environment variables")
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
-    response = requests.post(url, json=payload, timeout=20)
-    response.raise_for_status()
-    data = response.json()
-    if not data.get("ok"):
-        raise RuntimeError(f"Telegram API error: {data}")
-    return data.get("result")
+        return {}
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+            json=payload,
+            timeout=10
+        )
+        return r.json()
+    except Exception as e:
+        print(f"TG API Error ({method}):", e)
+        return {}
 
-
-def send_message(chat_id, text, reply_markup=None):
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+def send_message(chat_id, text, reply_markup=None, parse_mode="HTML"):
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": parse_mode,
+        "disable_web_page_preview": True,
+    }
     if reply_markup:
         payload["reply_markup"] = reply_markup
-    return telegram_api("sendMessage", payload)
+    return tg_api("sendMessage", payload)
 
+def send_photo(chat_id, photo_url, caption, reply_markup=None, parse_mode="HTML"):
+    payload = {
+        "chat_id": chat_id,
+        "photo": photo_url,
+        "caption": caption,
+        "parse_mode": parse_mode,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return tg_api("sendPhoto", payload)
 
-def main_keyboard():
-    rows = [
-        [{"text": "👛 Open PRIVE Wallet", "web_app": {"url": APP_URL}}],
-        [{"text": "ℹ️ Help", "callback_data": "help"}],
-    ]
-    return {"inline_keyboard": rows}
+def answer_callback(callback_id, text="", show_alert=False):
+    tg_api("answerCallbackQuery", {
+        "callback_query_id": callback_id,
+        "text": text,
+        "show_alert": show_alert
+    })
 
+def gen_ref(prefix):
+    return f"{prefix}-{secrets.token_hex(4).upper()}"
 
-def configure_telegram():
-    if not BOT_TOKEN or not APP_URL or not WEBHOOK_SECRET:
-        log.warning("Bot setup skipped: BOT_TOKEN, APP_URL and WEBHOOK_SECRET are required.")
+def get_user(telegram_id):
+    conn = get_db()
+    row = conn.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,)).fetchone()
+    conn.close()
+    return row
+
+def log_security_event(telegram_id, prive_id, event_type, details=""):
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO security_events (telegram_id, prive_id, event_type, details) VALUES (?, ?, ?, ?)",
+        (telegram_id, prive_id, event_type, details)
+    )
+    conn.commit()
+    conn.close()
+
+def create_prive_id(telegram_id, username, first_name):
+    conn = get_db()
+    existing = conn.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,)).fetchone()
+    if existing:
+        conn.close()
+        return existing
+
+    prive_id = gen_ref("PRV")
+    conn.execute(
+        "INSERT INTO users (telegram_id, username, first_name, prive_id, status, kyc_status) VALUES (?, ?, ?, ?, 'active', 'Not Started')",
+        (telegram_id, username or "", first_name or "", prive_id)
+    )
+    for asset in SUPPORTED_ASSETS:
+        conn.execute(
+            "INSERT OR IGNORE INTO wallet_balances (prive_id, asset, available, locked, pending) VALUES (?, ?, 0.0, 0.0, 0.0)",
+            (prive_id, asset["symbol"])
+        )
+    conn.execute("INSERT OR IGNORE INTO user_settings (prive_id) VALUES (?)", (prive_id,))
+    conn.execute(
+        "INSERT INTO active_sessions (prive_id, device, platform, status) VALUES (?, 'Telegram Mobile', 'Telegram', 'Active')",
+        (prive_id,)
+    )
+    conn.commit()
+    user = conn.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,)).fetchone()
+    conn.close()
+    log_security_event(telegram_id, prive_id, "PRIVE_ID_CREATED", "Account created without KYC")
+    return user
+
+def get_balances(prive_id):
+    conn = get_db()
+    rows = conn.execute("SELECT asset, available, locked, pending FROM wallet_balances WHERE prive_id = ?", (prive_id,)).fetchall()
+    conn.close()
+    data = {a["symbol"]: {"available": 0.0, "locked": 0.0, "pending": 0.0} for a in SUPPORTED_ASSETS}
+    for r in rows:
+        data[r["asset"]] = {"available": r["available"], "locked": r["locked"], "pending": r["pending"]}
+    return data
+
+def get_total_usd(balances):
+    total = 0.0
+    for a in SUPPORTED_ASSETS:
+        sym = a["symbol"]
+        total += balances.get(sym, {}).get("available", 0.0) * a["price_usd"]
+    return total
+
+def get_or_create_deposit_address(prive_id, asset, network):
+    conn = get_db()
+    row = conn.execute(
+        "SELECT address FROM deposit_addresses WHERE prive_id = ? AND asset = ? AND network = ?",
+        (prive_id, asset, network)
+    ).fetchone()
+    if row:
+        conn.close()
+        return row["address"]
+
+    # NOTE: Production mein yahan custody provider API se real address allocate hoga.
+    # Private keys kabhi code/env mein store nahi karni hain.
+    digest = hashlib.sha256(f"{prive_id}:{asset}:{network}".encode()).hexdigest()[:24]
+    placeholder = f"T{digest[:10]}...{digest[-6:]}" if network == "TRC20" else f"0x{digest[:8]}...{digest[-6:]}"
+    conn.execute(
+        "INSERT INTO deposit_addresses (prive_id, asset, network, address, status) VALUES (?, ?, ?, ?, 'Active')",
+        (prive_id, asset, network, placeholder)
+    )
+    conn.commit()
+    conn.close()
+    return placeholder
+
+# =========================
+# KEYBOARDS
+# =========================
+def kb_guest_welcome():
+    return {
+        "inline_keyboard": [
+            [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}],
+            [{"text": "🆔 Create PRIVE ID", "callback_data": "create_id"}],
+        ]
+    }
+
+def kb_returning_welcome():
+    return {
+        "inline_keyboard": [
+            [{"text": "🔵 Open Wallet", "web_app": {"url": APP_URL}}],
+        ]
+    }
+
+def kb_guest_required():
+    return {
+        "inline_keyboard": [
+            [{"text": "🆔 Create PRIVE ID", "callback_data": "create_id"}],
+            [{"text": "💼 Explore PRIVE", "web_app": {"url": APP_URL}}],
+        ]
+    }
+
+def kb_restricted():
+    return {
+        "inline_keyboard": [
+            [{"text": "🎧 Contact Support", "url": "https://t.me/privein"}],
+        ]
+    }
+
+def kb_open_wallet():
+    return {
+        "inline_keyboard": [
+            [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}],
+        ]
+    }
+
+# =========================
+# ACCESS CONTROL CHECK
+# =========================
+def check_access(chat_id, telegram_id, require_id=True):
+    user = get_user(telegram_id)
+    if user and user["status"] == "blacklisted":
+        sec_ref = user["security_ref"] or gen_ref("PRV-SEC")
+        send_message(
+            chat_id,
+            f"🚫 <b>ACCESS RESTRICTED</b>\n\n"
+            f"Your access to PRIVE is currently restricted.\n\n"
+            f"You cannot use PRIVE wallet services at this time.\n\n"
+            f"If you believe this restriction is incorrect, please contact PRIVE Support.\n\n"
+            f"Reference: <code>{sec_ref}</code>",
+            kb_restricted()
+        )
+        log_security_event(telegram_id, user["prive_id"], "RESTRICTED_ACCESS_ATTEMPT", "Blocked command access")
+        return None, "blacklisted"
+
+    if require_id and not user:
+        send_message(
+            chat_id,
+            "🔐 <b>PRIVE ID REQUIRED</b>\n\n"
+            "You need a PRIVE ID to access this feature.\n\n"
+            "Create your PRIVE ID to continue.",
+            kb_guest_required()
+        )
+        return None, "guest"
+
+    return user, "active" if user else "guest"
+
+# =========================
+# COMMAND HANDLERS (12 Commands)
+# =========================
+def handle_start(chat_id, tg_user):
+    # Purana reply keyboard hatao
+    send_message(chat_id, "🔄 Updating menu...", {"remove_keyboard": True})
+
+    user = get_user(tg_user["id"])
+    if user and user["status"] == "blacklisted":
+        check_access(chat_id, tg_user["id"], require_id=True)
         return
-    webhook_url = f"{APP_URL}/telegram/webhook"
-    try:
-        telegram_api("setWebhook", {
-            "url": webhook_url,
-            "secret_token": WEBHOOK_SECRET,
-            "allowed_updates": ["message", "callback_query"],
-            "drop_pending_updates": False
-        })
-        telegram_api("setChatMenuButton", {
-            "menu_button": {
-                "type": "web_app",
-                "text": "Open Wallet",
-                "web_app": {"url": APP_URL}
-            }
-        })
-        log.info("Telegram webhook configured for %s", webhook_url)
-    except Exception:
-        log.exception("Could not configure Telegram webhook")
 
+    if not user:
+        caption = (
+            "<b>WELCOME TO PRIVE ✨</b>\n"
+            "Your private digital ecosystem. Manage your digital assets and access connected services through one platform.\n"
+            "Choose how you'd like to proceed.\n\n"
+            "💼 <b>Open Wallet</b>\nExplore the PRIVE app and its features.\n"
+            "🆔 <b>Create PRIVE ID</b>\nSet up your PRIVE account in seconds.\n\n"
+            "🛡️ Private. Connected. Built for you"
+        )
+        banner_url = f"{APP_URL}/static/banner.png"
+        res = send_photo(chat_id, banner_url, caption, kb_guest_welcome())
+        if not res.get("ok"):
+            send_message(chat_id, caption, kb_guest_welcome())
+    else:
+        balances = get_balances(user["prive_id"])
+        total_usd = get_total_usd(balances)
+        send_message(
+            chat_id,
+            f"<b>WELCOME BACK 👋</b>\n\n"
+            f"Good to have you back at PRIVE.\n\n"
+            f"💼 <b>Your Balance</b>\n"
+            f"<code>$ {total_usd:,.2f}</code>\n\n"
+            f"🛡️ Your account. Your control.",
+            kb_returning_welcome()
+        )
 
-HTML = r"""
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#080d18">
-<title>PRIVE Wallet</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#080d18;color:#edf2ff;font-family:Arial,sans-serif}
-header{padding:22px 20px;border-bottom:1px solid #22314a;background:#101a2b}
-.logo{font-size:24px;font-weight:800;letter-spacing:4px}.tag{font-size:9px;letter-spacing:2px;color:#8fa4c7;margin-top:4px}
-main{max-width:720px;margin:auto;padding:22px 18px}.eyebrow{font-size:10px;letter-spacing:2px;color:#8398bb}
-h1{font-size:25px;margin:9px 0}.muted{color:#91a0b8;font-size:13px}
-.card{background:linear-gradient(130deg,#182b4a,#101b30);border:1px solid #34496c;border-radius:15px;padding:22px;margin:20px 0}
-.balance{font-size:28px;font-weight:700;margin:13px 0}.actions{display:flex;gap:9px;flex-wrap:wrap}
-button{border:0;border-radius:8px;padding:11px 15px;background:#dce6ff;color:#172440;font-weight:700}
-button.alt{background:#263955;color:#edf2ff}.row{display:flex;justify-content:space-between;align-items:center;padding:15px;border:1px solid #24344b;background:#101c2e;border-radius:10px;margin:8px 0}
-small{display:block;color:#91a0b8;margin-top:4px}.tabs{display:flex;gap:7px;overflow:auto;margin:20px 0}
-.tabs button{white-space:nowrap}.tabs .selected{background:#718dff;color:white}.hide{display:none}
-.notice{font-size:11px;color:#d9c58e;margin-top:14px;line-height:1.5}
-</style></head>
-<body>
-<header><div class="logo">PRIVE</div><div class="tag">A PRIVATE DIGITAL ECOSYSTEM</div></header>
-<main>
-<div class="tabs">
-<button class="selected" onclick="page('home',this)">Home</button>
-<button onclick="page('assets',this)">Assets</button>
-<button onclick="page('apps',this)">Mini Apps</button>
-<button onclick="page('account',this)">Account</button>
-</div>
-<section id="home">
-<div class="eyebrow">YOUR DIGITAL ASSETS</div><h1>Welcome to PRIVE</h1><p class="muted">Your digital assets, organised in one place.</p>
-<div class="card"><div class="muted">Wallet balance</div><div class="balance">Demo mode</div><div class="muted">Real balances are not connected yet.</div>
-<div class="actions" style="margin-top:20px"><button onclick="alert('Deposit service is not enabled yet.')">Receive</button><button class="alt" onclick="alert('Withdrawals are not enabled yet.')">Send</button><button class="alt" onclick="alert('Swap is coming soon.')">Swap</button></div></div>
-<h3>Your assets</h3><div id="home-assets"></div>
-</section>
-<section id="assets" class="hide"><h1>Assets</h1><p class="muted">Supported asset list. Balances are placeholders.</p><div id="all-assets"></div></section>
-<section id="apps" class="hide"><h1>PRIVE Mini Apps</h1><p class="muted">Explore experiences inside the PRIVE ecosystem.</p><div id="mini-apps"></div></section>
-<section id="account" class="hide"><h1>Account</h1><div class="row"><div><b>Telegram account</b><small id="tg-user">Checking Telegram session…</small></div></div><div class="row"><div><b>Security & verification</b><small>Backend verification setup required</small></div></div><div class="notice">Never share your Telegram login code, wallet seed phrase or private keys.</div></section>
-</main>
-<script>
-const tg=window.Telegram?.WebApp;
-if(tg){tg.ready();tg.expand();}
-const assets={{ assets|tojson }};
-const apps={{ apps|tojson }};
-function renderAssets(id){document.getElementById(id).innerHTML=assets.map(a=>`<div class="row"><div><b>${a.symbol}</b><small>${a.name}</small></div><b>${a.balance}</b></div>`).join('')}
-renderAssets('home-assets');renderAssets('all-assets');
-document.getElementById('mini-apps').innerHTML=apps.map(a=>`<div class="row"><div><b>${a.name}</b><small>${a.description}</small></div><small>${a.status}</small></div>`).join('');
-const u=tg?.initDataUnsafe?.user;
-document.getElementById('tg-user').textContent=u?`${u.first_name||''} ${u.last_name||''} · @${u.username||'no username'}`:'Open this page from @privewalletbot';
-function page(id,btn){document.querySelectorAll('main section').forEach(x=>x.classList.add('hide'));document.getElementById(id).classList.remove('hide');document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('selected'));btn.classList.add('selected')}
-</script></body></html>
-"""
+def handle_balance(chat_id, tg_id):
+    user, state = check_access(chat_id, tg_id, require_id=True)
+    if state != "active":
+        return
+    b = get_balances(user["prive_id"])
+    total_usd = get_total_usd(b)
+    text = (
+        f"💼 <b>YOUR PRIVE BALANCE</b>\n\n"
+        f"<b>$ {total_usd:,.2f}</b>\n"
+        f"Total estimated wallet value\n\n"
+        f"<b>Asset Breakdown</b>\n"
+        f"💵 USDT — {b['USDT']['available']:,.2f}\n"
+        f"🪙 BTC — {b['BTC']['available']:.4f} BTC\n"
+        f"🔷 ETH — {b['ETH']['available']:.4f} ETH\n\n"
+        f"Updated just now"
+    )
+    kb = {
+        "inline_keyboard": [
+            [{"text": "📊 View All Assets", "callback_data": "view_all_assets"}],
+            [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}],
+        ]
+    }
+    send_message(chat_id, text, kb)
 
+def handle_assets(chat_id):
+    lines = ["📊 <b>SUPPORTED ASSETS</b>\n"]
+    for a in SUPPORTED_ASSETS:
+        nets = ", ".join(a["networks"])
+        lines.append(f"• <b>{a['symbol']}</b> ({a['name']}) — {nets}")
+    send_message(chat_id, "\n".join(lines), kb_open_wallet())
 
-@app.route("/")
-def home():
-    return render_template_string(HTML, assets=ASSETS, apps=MINI_APPS)
+def handle_deposit(chat_id, tg_id):
+    user, state = check_access(chat_id, tg_id, require_id=True)
+    if state != "active":
+        return
+    kb = {
+        "inline_keyboard": [
+            [{"text": "₮ USDT", "callback_data": "dep_asset:USDT"}, {"text": "USDC", "callback_data": "dep_asset:USDC"}],
+            [{"text": "₿ BTC", "callback_data": "dep_asset:BTC"}, {"text": "Ξ ETH", "callback_data": "dep_asset:ETH"}],
+            [{"text": "◎ SOL", "callback_data": "dep_asset:SOL"}, {"text": "TRX / BNB", "callback_data": "dep_asset:TRX"}],
+            [{"text": "⬅️ Back to Wallet", "web_app": {"url": APP_URL}}],
+        ]
+    }
+    send_message(
+        chat_id,
+        "💳 <b>PRIVE DEPOSIT</b>\n\nSelect the asset you want to deposit.",
+        kb
+    )
 
+def handle_withdraw(chat_id, tg_id):
+    user, state = check_access(chat_id, tg_id, require_id=True)
+    if state != "active":
+        return
+    # Option A: KYC mandatory before withdrawal
+    if user["kyc_status"] != "Approved":
+        kb = {
+            "inline_keyboard": [
+                [{"text": "🔐 Complete KYC", "web_app": {"url": f"{APP_URL}#kyc"}}],
+                [{"text": "Cancel", "callback_data": "noop"}],
+            ]
+        }
+        send_message(
+            chat_id,
+            "🔐 <b>VERIFICATION REQUIRED</b>\n\n"
+            "Complete identity verification before withdrawing funds from PRIVE.\n\n"
+            f"Your PRIVE ID is active.\nYour KYC status: <b>{user['kyc_status']}</b>",
+            kb
+        )
+        return
 
-@app.route("/health")
-def health():
-    return jsonify({"status": "ok", "service": "PRIVE Wallet", "bot_configured": bool(BOT_TOKEN)})
+    kb = {
+        "inline_keyboard": [
+            [{"text": "USDT", "callback_data": "wd_asset:USDT"}, {"text": "USDC", "callback_data": "wd_asset:USDC"}],
+            [{"text": "BTC", "callback_data": "wd_asset:BTC"}, {"text": "ETH", "callback_data": "wd_asset:ETH"}],
+            [{"text": "SOL", "callback_data": "wd_asset:SOL"}, {"text": "TRX", "callback_data": "wd_asset:TRX"}],
+            [{"text": "BNB", "callback_data": "wd_asset:BNB"}],
+            [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}],
+        ]
+    }
+    send_message(
+        chat_id,
+        "💸 <b>WITHDRAW FUNDS</b>\n\nTransfer your available assets to an external wallet.\n\nSelect an asset to continue.",
+        kb
+    )
 
+def handle_account(chat_id, tg_id):
+    user, state = check_access(chat_id, tg_id, require_id=True)
+    if state != "active":
+        return
+    uname = f"@{user['username']}" if user["username"] else "Not set"
+    created = (user["created_at"] or "")[:10]
+    text = (
+        f"👤 <b>MY PRIVE ACCOUNT</b>\n\n"
+        f"PRIVE ID: <code>{user['prive_id']}</code>\n"
+        f"Username: {uname}\n"
+        f"Account Status: <b>{user['status'].title()}</b>\n"
+        f"Verification: <b>{user['kyc_status']}</b>\n"
+        f"Account Created: {created}\n\n"
+        f"<b>ACCOUNT OPTIONS</b>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [{"text": "🆔 Profile", "callback_data": "acc_profile"}, {"text": "🛡️ Security", "callback_data": "open_security"}],
+            [{"text": "📱 Active Sessions", "callback_data": "open_sessions"}, {"text": "🔐 Verification Status", "callback_data": "acc_kyc"}],
+            [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}],
+        ]
+    }
+    send_message(chat_id, text, kb)
 
-@app.route("/api/assets")
-def get_assets():
-    return jsonify(ASSETS)
+def handle_security(chat_id, tg_id):
+    user, state = check_access(chat_id, tg_id, require_id=True)
+    if state != "active":
+        return
+    text = (
+        "🛡️ <b>SECURITY CENTER</b>\n\n"
+        "Protect your PRIVE account.\n\n"
+        "<b>SECURITY STATUS</b>\n"
+        "Account Protection: <b>Active</b>"
+    )
+    kb = {
+        "inline_keyboard": [
+            [{"text": "🔐 Two-Step Verification", "callback_data": "sec_2fa"}],
+            [{"text": "📱 Active Sessions", "callback_data": "open_sessions"}],
+            [{"text": "🔑 Change Authentication", "callback_data": "sec_auth"}],
+            [{"text": "🚨 Emergency Recovery", "callback_data": "sec_recovery"}],
+            [{"text": "🔔 Security Notifications", "callback_data": "sec_notif"}],
+            [{"text": "📋 Security Activity", "callback_data": "sec_logs"}],
+            [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}, {"text": "⬅️ Back", "callback_data": "open_account"}],
+        ]
+    }
+    send_message(chat_id, text, kb)
 
-
-@app.route("/api/mini-apps")
-def get_mini_apps():
-    return jsonify(MINI_APPS)
-
-
-@app.route("/telegram/webhook", methods=["POST"])
-def telegram_webhook():
-    if not WEBHOOK_SECRET:
-        abort(503)
-    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-    if not hmac.compare_digest(supplied, WEBHOOK_SECRET):
-        abort(403)
-
-    update = request.get_json(silent=True) or {}
-    try:
-        if "message" in update:
-            message = update["message"]
-            chat_id = message["chat"]["id"]
-            text = (message.get("text") or "").strip().lower()
-            if text.startswith("/start"):
-                send_message(
-                    chat_id,
-                    "👋 <b>Welcome to PRIVE Wallet</b>\n\nYour private digital ecosystem. Open the Mini App to explore your wallet interface.",
-                    main_keyboard()
-                )
-            elif text.startswith("/help"):
-                send_message(chat_id, "Available commands:\n/start - Open PRIVE Wallet\n/help - Show help", main_keyboard())
-            else:
-                send_message(chat_id, "Use the button below to open PRIVE Wallet.", main_keyboard())
-
-        elif "callback_query" in update:
-            callback = update["callback_query"]
-            telegram_api("answerCallbackQuery", {"callback_query_id": callback["id"]})
-            if callback.get("message"):
-                send_message(callback["message"]["chat"]["id"], "Open PRIVE Wallet using the button below.", main_keyboard())
-    except Exception:
-        log.exception("Failed to process Telegram update")
-    return jsonify({"ok": True})
-
-
-# Gunicorn se start hone par webhook auto-set karne ke liye
-configure_telegram()
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False)
+def handle_sessions(chat_id, tg_id):
+    user, state = check_access(chat_id, tg_id, require_id=True)
+    if state != "active":
+        return
+    conn = get_db()
+    rows = conn.execute("SELECT device, platform, status, last_active FROM active_sessions WHERE prive_id = ?", (user["prive_id"],)).fetchall()
+    conn.close()
+    lines = ["📱 <b>ACTIVE SESSIONS</b>\n"]
+    if not rows:
+        lines.append("No active sessions recorded.")
+    for r in rows:
+        lines.append(f"• <b>{r['device']}</b> ({r['platform']}) — {r['status']}\n  Last active: {r['last_active']}")
+    kb = {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}, {"text": "⬅️ Back", "callback_data": "open_security"}]]}
