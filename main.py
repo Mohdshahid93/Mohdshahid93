@@ -385,7 +385,7 @@ def handle_start(chat_id, tg_user):
             "🆔 <b>Create PRIVE ID</b>\nSet up your PRIVE account in seconds.\n\n"
             "🛡️ Private. Connected. Built for you"
         )
-        banner_url = f"{APP_URL}/static/banner.png"
+        banner_url = f"{APP_URL}/static/file_000000004bec921196a05ca2f53bab65.png"
         res = send_photo(chat_id, banner_url, caption, kb_guest_welcome())
         if not res.get("ok"):
             send_message(chat_id, caption, kb_guest_welcome())
@@ -546,4 +546,4 @@ def handle_sessions(chat_id, tg_id):
         lines.append("No active sessions recorded.")
     for r in rows:
         lines.append(f"• <b>{r['device']}</b> ({r['platform']}) — {r['status']}\n  Last active: {r['last_active']}")
-    kb = {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}, {"text": "⬅️ Back", "callback_data": "open_security"}]]}
+    kb = {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}, {"text": "⬅️ Back", "callb
