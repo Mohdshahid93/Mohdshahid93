@@ -3,21 +3,19 @@ import hmac
 import hashlib
 import json
 import sqlite3
+import asyncio
 import httpx
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI()
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import CommandStart
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+MINI_APP_URL = "https://rad-babka-514f91.netlify.app"
 NOWPAYMENTS_API_KEY = os.getenv("NOWPAYMENTS_API_KEY", "")
 NOWPAYMENTS_IPN_SECRET = os.getenv("NOWPAYMENTS_IPN_SECRET", "")
 WEBHOOK_URL = "https://mohdshahid93-1.onrender.com/api/webhook/nowpayments"
@@ -54,9 +52,71 @@ def get_balance(user_id: str) -> float:
     return row[0]
 
 
+# Telegram Bot setup
+bot = Bot(token=BOT_TOKEN) if BOT_TOKEN else None
+dp = Dispatcher()
+
+
+@dp.message(CommandStart())
+async def cmd_start(message: types.Message):
+    user_id = str(message.from_user.id)
+    bal = get_balance(user_id)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Open PRIVE Wallet",
+                    web_app=WebAppInfo(url=MINI_APP_URL),
+                )
+            ]
+        ]
+    )
+    await message.answer(
+        f"Welcome to PRIVE Wallet!\n\n"
+        f"User ID: `{user_id}`\n"
+        f"Balance: **${bal:.2f}**\n\n"
+        f"Tap below to open your wallet:",
+        reply_markup=kb,
+        parse_mode="Markdown",
+    )
+
+
+async def run_bot():
+    if bot:
+        await bot.delete_webhook(drop_pending_updates=True)
+        await dp.start_polling(bot)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    bot_task = None
+    if bot:
+        bot_task = asyncio.create_task(run_bot())
+    yield
+    if bot_task:
+        bot_task.cancel()
+    if bot:
+        await bot.session.close()
+
+
+app = FastAPI(lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
 @app.get("/")
 def home():
-    return {"status": "ok", "service": "PRIVE Wallet Backend Live"}
+    return {
+        "status": "ok",
+        "service": "PRIVE Wallet Backend + Bot Live",
+        "bot_enabled": bool(bot),
+    }
 
 
 @app.get("/api/balance/{user_id}")
