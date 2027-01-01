@@ -409,11 +409,98 @@ def handle_callback(cb):
         user = get_user(tg_user["id"])
         tid = gen_ref("TKT")
         conn = get_db()
-        conn.execute("INSERT INTO support_tickets (ticket_id, telegram_id, prive_id, category, status) VALUES (?, ?, ?, ?, 'Open')", (tid, tg_user["id"], user["prive_id"] if user else None, cat))
+                conn.execute(
+            "INSERT INTO support_tickets (ticket_id, telegram_id, prive_id, category, status) VALUES (?, ?, ?, ?, 'Open')",
+            (tid, tg_user["id"], user["prive_id"] if user else None, cat),
+        )
         conn.commit()
         conn.close()
         answer_callback(cb_id, "Ticket created!")
         send_message(chat_id, f"🎫 <b>TICKET CREATED</b>\nID: <code>{tid}</code>\nCategory: {cat}\nSupport: {SUPPORT_USERNAME}", kb_restricted())
     elif data == "sup_my_tickets":
         conn = get_db()
-        rows = conn.execute("SELECT ticket_id, category, status FROM support_
+        rows = conn.execute(
+            "SELECT ticket_id, category, status FROM support_tickets WHERE telegram_id = ? ORDER BY id DESC LIMIT 10",
+            (tg_user["id"],),
+        ).fetchall()
+        conn.close()
+        lines = ["🎫 <b>MY TICKETS</b>\n"] + ([f"• <code>{r['ticket_id']}</code> — {r['category']} ({r['status']})" for r in rows] or ["No tickets yet."])
+        answer_callback(cb_id)
+        send_message(chat_id, "\n".join(lines), kb_restricted())
+    elif data in ("set_toggle_notif", "set_toggle_theme", "set_toggle_privacy"):
+        user, state = check_access(chat_id, tg_user["id"], require_id=True)
+        if state == "active":
+            conn = get_db()
+            if data == "set_toggle_notif":
+                conn.execute("UPDATE user_settings SET notifications = 1 - notifications WHERE prive_id = ?", (user["prive_id"],))
+            elif data == "set_toggle_theme":
+                conn.execute("UPDATE user_settings SET appearance = CASE WHEN appearance='Dark' THEN 'Light' ELSE 'Dark' END WHERE prive_id = ?", (user["prive_id"],))
+            else:
+                conn.execute("UPDATE user_settings SET privacy_hide_balance = 1 - privacy_hide_balance WHERE prive_id = ?", (user["prive_id"],))
+            conn.commit()
+            conn.close()
+        answer_callback(cb_id, "Updated!")
+        handle_settings(chat_id, tg_user["id"])
+    else:
+        answer_callback(cb_id)
+
+MINI_APP_HTML = """<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PRIVE Wallet</title><script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+body{background:#070B14;color:#F8FAFC;font-family:sans-serif;padding:18px;margin:0}
+.card{background:#0F172A;border:1px solid #1E293B;border-radius:16px;padding:18px;margin-bottom:14px}
+.logo{font-weight:700;letter-spacing:.25em;font-size:16px;margin-bottom:16px}
+.bal{font-size:30px;font-weight:700;margin:6px 0}
+.row{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid #1E293B}
+.row:last-child{border:none}
+</style></head><body>
+<div class="logo">PRIVE · WALLET</div>
+<div class="card"><div style="color:#94A3B8;font-size:12px">TOTAL BALANCE</div><div class="bal">$ 0.00</div></div>
+<div class="card" id="a"></div>
+<script>
+const tg=window.Telegram&&window.Telegram.WebApp;if(tg){tg.ready();tg.expand();}
+document.getElementById("a").innerHTML=["USDT","USDC","BTC","ETH","SOL","TRX","BNB"].map(x=>`<div class="row"><b>${x}</b><span>0.00</span></div>`).join("");
+</script></body></html>"""
+
+@app.route("/")
+def index():
+    return render_template_string(MINI_APP_HTML)
+
+@app.route("/health")
+def health():
+    return jsonify({"status": "ok", "service": "PRIVE Wallet V1"}), 200
+
+@app.route("/webhook", methods=["POST"])
+def webhook():
+    if WEBHOOK_SECRET and request.headers.get("X-Telegram-Bot-Api-Secret-Token", "") != WEBHOOK_SECRET:
+        return jsonify({"ok": False}), 403
+    update = request.get_json(silent=True) or {}
+    if "callback_query" in update:
+        handle_callback(update["callback_query"])
+        return jsonify({"ok": True}), 200
+    msg = update.get("message") or {}
+    text = (msg.get("text") or "").strip()
+    chat_id = (msg.get("chat") or {}).get("id")
+    tg_user = msg.get("from") or {}
+    if not chat_id or not text:
+        return jsonify({"ok": True}), 200
+    cmd = text.split()[0].split("@")[0].lower()
+    routes = {
+        "/start": lambda: handle_start(chat_id, tg_user),
+        "/balance": lambda: handle_balance(chat_id, tg_user.get("id")),
+        "/assets": lambda: handle_assets(chat_id),
+        "/deposit": lambda: handle_deposit(chat_id, tg_user.get("id")),
+        "/withdraw": lambda: handle_withdraw(chat_id, tg_user.get("id")),
+        "/account": lambda: handle_account(chat_id, tg_user.get("id")),
+        "/security": lambda: handle_security(chat_id, tg_user.get("id")),
+        "/sessions": lambda: handle_sessions(chat_id, tg_user.get("id")),
+        "/apps": lambda: handle_apps(chat_id),
+        "/settings": lambda: handle_settings(chat_id, tg_user.get("id")),
+        "/support": lambda: handle_support(chat_id),
+    }
+    routes.get(cmd, lambda: handle_start(chat_id, tg_user))()
+    return jsonify({"ok": True}), 200
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
