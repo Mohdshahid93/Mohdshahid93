@@ -113,12 +113,30 @@ def send_message(chat_id, text, reply_markup=None, parse_mode="HTML"):
         payload["reply_markup"] = reply_markup
     return tg_api("sendMessage", payload)
 
-def send_photo(chat_id, photo_url, caption, reply_markup=None, parse_mode="HTML"):
+def def send_photo(chat_id, photo_url, caption, reply_markup=None, parse_mode="HTML"):
+    if not BOT_TOKEN:
+        return {}
+    local_path = os.path.join(BASE_DIR, "static", BANNER_FILENAME)
+    data = {"chat_id": chat_id, "caption": caption, "parse_mode": parse_mode}
+    if reply_markup:
+        import json
+        data["reply_markup"] = json.dumps(reply_markup)
+    try:
+        if os.path.exists(local_path):
+            with open(local_path, "rb") as f:
+                r = requests.post(
+                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+                    data=data,
+                    files={"photo": f},
+                    timeout=30,
+                )
+            return r.json()
+    except Exception as e:
+        print("TG sendPhoto local error:", e)
     payload = {"chat_id": chat_id, "photo": photo_url, "caption": caption, "parse_mode": parse_mode}
     if reply_markup:
         payload["reply_markup"] = reply_markup
     return tg_api("sendPhoto", payload)
-
 def answer_callback(callback_id, text="", show_alert=False):
     tg_api("answerCallbackQuery", {"callback_query_id": callback_id, "text": text, "show_alert": show_alert})
 
