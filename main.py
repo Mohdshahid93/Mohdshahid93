@@ -12,7 +12,7 @@ APP_URL = os.environ.get("APP_URL", "https://mohdshahid93-1.onrender.com").strip
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "PRIVE_Wallet_2027_Secure_91xK7p").strip()
 DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
 SUPPORT_USERNAME = "@privein"
-BANNER_FILENAME = "file_000000004bec921196a05ca2f53bab65.png"
+BANNER_FILENAME = "PRIVE_welcome_640x360.png"
 
 SUPPORTED_ASSETS = [
     {"symbol": "USDT", "name": "Tether USD", "networks": ["TRC20", "BEP20", "ERC20", "Polygon"], "price_usd": 1.0},
@@ -140,7 +140,6 @@ def init_db():
     conn.close()
 
 init_db()
-
 def tg_api(method, payload):
     if not BOT_TOKEN:
         return {}
@@ -225,10 +224,20 @@ def get_or_create_deposit_address(prive_id, asset, network):
     return placeholder
 
 def kb_guest_welcome():
-    return {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}], [{"text": "🆔 Create PRIVE ID", "callback_data": "create_id"}]]}
+    return {
+        "inline_keyboard": [
+            [{"text": "◆  Open Wallet", "web_app": {"url": APP_URL}}],
+            [{"text": "◇  Create PRIVE ID", "callback_data": "create_id"}],
+        ]
+    }
 
 def kb_returning_welcome():
-    return {"inline_keyboard": [[{"text": "🔵 Open Wallet", "web_app": {"url": APP_URL}}]]}
+    return {
+        "inline_keyboard": [
+            [{"text": "◆  Open Wallet", "web_app": {"url": APP_URL}}],
+            [{"text": "▸  Balance", "callback_data": "view_all_assets"}, {"text": "▸  Account", "callback_data": "open_account"}],
+        ]
+    }
 
 def kb_guest_required():
     return {"inline_keyboard": [[{"text": "🆔 Create PRIVE ID", "callback_data": "create_id"}], [{"text": "💼 Explore PRIVE", "web_app": {"url": APP_URL}}]]}
@@ -252,26 +261,44 @@ def check_access(chat_id, telegram_id, require_id=True):
     return user, "active" if user else "guest"
 
 def handle_start(chat_id, tg_user):
-    send_message(chat_id, "🔄 Updating menu...", {"remove_keyboard": True})
     user = get_user(tg_user["id"])
     if user and user["status"] == "blacklisted":
         check_access(chat_id, tg_user["id"], require_id=True)
         return
+
+    banner_url = f"{APP_URL}/static/{BANNER_FILENAME}"
+
     if not user:
         caption = (
-            "<b>WELCOME TO PRIVE ✨</b>\n"
-            "Your private digital ecosystem. Manage your digital assets and access connected services through one platform.\n"
-            "Choose how you'd like to proceed.\n\n"
-            "💼 <b>Open Wallet</b>\nExplore the PRIVE app and its features.\n"
-            "🆔 <b>Create PRIVE ID</b>\nSet up your PRIVE account in seconds.\n\n"
-            "🛡️ Private. Connected. Built for you"
+            "👋 <b>Welcome to PRIVE!</b>\n"
+            "Your private all-in-one digital ecosystem.\n"
+            "Hold, send, receive and swap USDT, BTC, ETH, SOL and more, and deal with a middleman on your side.\n\n"
+            "✨ <b>What you can do with PRIVE:</b>\n"
+            "Wallet | Send &amp; Receive | Swap | P2P\n"
+            "Secure Escrow | Middleman Service\n"
+            "Verified Groups | Brand Partnerships\n"
+            "Mini Apps (future tools)\n\n"
+            "🤝 <b>For Group Admins:</b>\n"
+            "Partner with PRIVE for middleman support and help keep your members' deals safer.\n\n"
+            "<b>More About Us:</b>\n"
+            "🔗 <a href=\"https://t.me/privenotices\">News</a> | "
+            "<a href=\"https://t.me/privehq\">Community</a> | "
+            "<a href=\"https://t.me/prive_network\">Channel</a>\n\n"
+            "⬇️ Open your PRIVE Wallet below!"
         )
-        res = send_photo(chat_id, f"{APP_URL}/static/{BANNER_FILENAME}", caption, kb_guest_welcome())
+        res = send_photo(chat_id, banner_url, caption, kb_guest_welcome())
         if not res.get("ok"):
             send_message(chat_id, caption, kb_guest_welcome())
     else:
         total_usd = get_total_usd(get_balances(user["prive_id"]))
-        send_message(chat_id, f"<b>WELCOME BACK 👋</b>\n\nGood to have you back at PRIVE.\n\n💼 <b>Your Balance</b>\n<code>$ {total_usd:,.2f}</code>\n\n🛡️ Your account. Your control.", kb_returning_welcome())
+        caption = (
+            "<b>P R I V E</b>  ·  <code>WALLET</code>\n\n"
+            f"Balance: <b>$ {total_usd:,.2f}</b>\n"
+            f"ID: <code>{user['prive_id']}</code>"
+        )
+        res = send_photo(chat_id, banner_url, caption, kb_returning_welcome())
+        if not res.get("ok"):
+            send_message(chat_id, caption, kb_returning_welcome())
 def handle_balance(chat_id, tg_id):
     user, state = check_access(chat_id, tg_id, require_id=True)
     if state != "active":
@@ -391,300 +418,3 @@ def handle_settings(chat_id, tg_id):
         [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}],
     ]}
     send_message(chat_id, "⚙️ <b>ACCOUNT SETTINGS</b>\n\nManage your PRIVE preferences.\nChanges save automatically.", kb)
-
-def handle_support(chat_id):
-    kb = {"inline_keyboard": [
-        [{"text": "👤 Account & PRIVE ID", "callback_data": "sup_cat:Account & PRIVE ID"}],
-        [{"text": "💰 Deposit Issues", "callback_data": "sup_cat:Deposit Issues"}],
-        [{"text": "💸 Withdrawal Issues", "callback_data": "sup_cat:Withdrawal Issues"}],
-        [{"text": "🛡️ Security & Recovery", "callback_data": "sup_cat:Security & Recovery"}],
-        [{"text": "📲 Mini App Issues", "callback_data": "sup_cat:Mini App Issues"}],
-        [{"text": "⚙️ Other Issues", "callback_data": "sup_cat:Other Issues"}],
-        [{"text": "🎫 My Support Tickets", "callback_data": "sup_my_tickets"}],
-        [{"text": "🎧 Contact Support (@privein)", "url": "https://t.me/privein"}],
-        [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}],
-    ]}
-    send_message(chat_id, f"🎧 <b>PRIVE SUPPORT</b>\n\nWelcome to PRIVE Support.\n\nNeed assistance? Choose a category.\n\nOfficial Support: <b>{SUPPORT_USERNAME}</b>", kb)
-
-def handle_help(chat_id):
-    text = f"📖 <b>PRIVE HELP CENTER</b>\n\n<b>AVAILABLE COMMANDS</b>\n/start — Welcome & Open Wallet\n/balance — View Wallet Balance\n/assets — Supported Assets\n/deposit — Deposit Funds\n/withdraw — Withdraw Funds\n/account — Account Information\n/security — Security Settings\n/sessions — Active Sessions\n/apps — PRIVE Mini Apps\n/settings — Account Preferences\n/support — Contact Support\n\n🎧 Support: <b>{SUPPORT_USERNAME}</b>"
-    send_message(chat_id, text, {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}], [{"text": "🎧 Contact Support", "url": "https://t.me/privein"}]]})
-
-def handle_callback(cb):
-    cb_id = cb["id"]
-    data = cb.get("data", "")
-    chat_id = cb.get("message", {}).get("chat", {}).get("id")
-    from_u = cb.get("from", {})
-    tg_id = from_u.get("id")
-
-    if data == "noop":
-        answer_callback(cb_id)
-        return
-    if data == "app_coming_soon":
-        answer_callback(cb_id, "Coming Soon! Stay tuned.", show_alert=True)
-        return
-    if data == "create_id":
-        user = get_user(tg_id)
-        if user and user["status"] == "blacklisted":
-            answer_callback(cb_id, "Access restricted.", show_alert=True)
-            return
-        user = create_prive_id(tg_id, from_u.get("username"), from_u.get("first_name"))
-        answer_callback(cb_id, "PRIVE ID Created!")
-        send_message(chat_id, f"🎉 <b>PRIVE ID CREATED</b>\n\nPRIVE ID: <code>{user['prive_id']}</code>\nStatus: <b>Active</b>\nKYC: <b>{user['kyc_status']}</b>", {"inline_keyboard": [[{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}], [{"text": "⚙️ Account Settings", "callback_data": "open_settings"}]]})
-        return
-    if data == "view_all_assets":
-        answer_callback(cb_id); handle_assets(chat_id); return
-    if data == "open_account":
-        answer_callback(cb_id); handle_account(chat_id, tg_id); return
-    if data == "open_security":
-        answer_callback(cb_id); handle_security(chat_id, tg_id); return
-    if data == "open_sessions":
-        answer_callback(cb_id); handle_sessions(chat_id, tg_id); return
-    if data == "open_settings":
-        answer_callback(cb_id); handle_settings(chat_id, tg_id); return
-    if data == "acc_profile":
-        answer_callback(cb_id)
-        user = get_user(tg_id)
-        if user:
-            send_message(chat_id, f"🆔 <b>PRIVE PROFILE</b>\n\nPRIVE ID: <code>{user['prive_id']}</code>\nName: {user['first_name'] or '—'}\nUsername: @{user['username'] or '—'}")
-        return
-    if data == "acc_kyc":
-        answer_callback(cb_id)
-        user = get_user(tg_id)
-        if user:
-            send_message(chat_id, f"🔐 <b>VERIFICATION STATUS</b>\n\nPRIVE ID: <code>{user['prive_id']}</code>\nKYC Status: <b>{user['kyc_status']}</b>", kb_open_wallet())
-        return
-    if data.startswith("dep_asset:"):
-        asset = data.split(":")[1]
-        answer_callback(cb_id)
-        a_obj = next((a for a in SUPPORTED_ASSETS if a["symbol"] == asset), None)
-        if not a_obj:
-            return
-        btns = [[{"text": net, "callback_data": f"dep_net:{asset}:{net}"}] for net in a_obj["networks"]]
-        btns.append([{"text": "⬅️ Back", "callback_data": "noop"}])
-        send_message(chat_id, f"🌐 <b>SELECT NETWORK</b>\n\nAsset: <b>{asset}</b>", {"inline_keyboard": btns})
-        return
-    if data.startswith("dep_net:"):
-        _, asset, net = data.split(":")
-        user = get_user(tg_id)
-        answer_callback(cb_id)
-        if not user:
-            return
-        addr = get_or_create_deposit_address(user["prive_id"], asset, net)
-        send_message(chat_id, f"<b>{asset} DEPOSIT — {net}</b>\n\n<code>{addr}</code>\n\n⚠️ Send only <b>{asset}</b> via <b>{net}</b>.", kb_open_wallet())
-        return
-    if data.startswith("wd_asset:"):
-        asset = data.split(":")[1]
-        answer_callback(cb_id)
-        send_message(chat_id, f"💸 <b>WITHDRAW {asset}</b>\n\nOpen the Mini App to preview the interface.", kb_open_wallet())
-        return
-    if data in ("sec_2fa", "sec_auth", "sec_recovery", "sec_notif"):
-        answer_callback(cb_id, "Security module active in V1 blueprint."); return
-    if data == "sec_logs":
-        answer_callback(cb_id)
-        user = get_user(tg_id)
-        if not user:
-            return
-        conn = get_db()
-        logs = conn.execute("SELECT event_type, created_at FROM security_events WHERE prive_id = ? ORDER BY id DESC LIMIT 5", (user["prive_id"],)).fetchall()
-        conn.close()
-        send_message(chat_id, "\n".join(["📋 <b>SECURITY ACTIVITY</b>\n"] + [f"• {l['event_type']} — {l['created_at']}" for l in logs]))
-        return
-    if data.startswith("set_toggle_"):
-        user = get_user(tg_id)
-        if not user:
-            answer_callback(cb_id); return
-        conn = get_db()
-        s = conn.execute("SELECT * FROM user_settings WHERE prive_id = ?", (user["prive_id"],)).fetchone()
-        if data == "set_toggle_notif":
-            conn.execute("UPDATE user_settings SET notifications = ? WHERE prive_id = ?", (0 if s["notifications"] else 1, user["prive_id"]))
-        elif data == "set_toggle_theme":
-            conn.execute("UPDATE user_settings SET appearance = ? WHERE prive_id = ?", ("Light" if s["appearance"] == "Dark" else "Dark", user["prive_id"]))
-        elif data == "set_toggle_privacy":
-            conn.execute("UPDATE user_settings SET privacy_hide_balance = ? WHERE prive_id = ?", (0 if s["privacy_hide_balance"] else 1, user["prive_id"]))
-        conn.commit(); conn.close()
-        answer_callback(cb_id, "Saved!"); handle_settings(chat_id, tg_id); return
-    if data == "set_lang":
-        user = get_user(tg_id)
-        if not user:
-            answer_callback(cb_id); return
-        conn = get_db()
-        cur_lang = conn.execute("SELECT language FROM user_settings WHERE prive_id = ?", (user["prive_id"],)).fetchone()["language"]
-        nxt = "Hindi" if cur_lang == "English" else ("Hinglish" if cur_lang == "Hindi" else "English")
-        conn.execute("UPDATE user_settings SET language = ? WHERE prive_id = ?", (nxt, user["prive_id"]))
-        conn.commit(); conn.close()
-        answer_callback(cb_id, f"Language: {nxt}"); handle_settings(chat_id, tg_id); return
-    if data == "set_currency":
-        user = get_user(tg_id)
-        if not user:
-            answer_callback(cb_id); return
-        conn = get_db()
-        cur_c = conn.execute("SELECT currency FROM user_settings WHERE prive_id = ?", (user["prive_id"],)).fetchone()["currency"]
-        nxt = "INR" if cur_c == "USD" else "USD"
-        conn.execute("UPDATE user_settings SET currency = ? WHERE prive_id = ?", (nxt, user["prive_id"]))
-        conn.commit(); conn.close()
-        answer_callback(cb_id, f"Currency: {nxt}"); handle_settings(chat_id, tg_id); return
-    if data.startswith("sup_cat:"):
-        cat = data.split(":", 1)[1]
-        user = get_user(tg_id)
-        tkt_id = gen_ref("PRV-TKT")
-        conn = get_db()
-        conn.execute("INSERT INTO support_tickets (ticket_id, telegram_id, prive_id, category, status) VALUES (?, ?, ?, ?, 'Open')", (tkt_id, tg_id, user["prive_id"] if user else None, cat))
-        conn.commit(); conn.close()
-        answer_callback(cb_id, "Ticket created!")
-        send_message(chat_id, f"🎫 <b>SUPPORT TICKET CREATED</b>\n\nTicket ID: <code>{tkt_id}</code>\nCategory: <b>{cat}</b>\nStatus: <b>Open</b>", {"inline_keyboard": [[{"text": "🎧 Contact Support (@privein)", "url": "https://t.me/privein"}], [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}]]})
-        return
-    if data == "sup_my_tickets":
-        answer_callback(cb_id)
-        conn = get_db()
-        rows = conn.execute("SELECT ticket_id, category, status FROM support_tickets WHERE telegram_id = ? ORDER BY id DESC LIMIT 10", (tg_id,)).fetchall()
-        conn.close()
-        if not rows:
-            send_message(chat_id, "🎫 <b>MY SUPPORT TICKETS</b>\n\nNo tickets yet."); return
-        send_message(chat_id, "\n".join(["🎫 <b>MY SUPPORT TICKETS</b>\n"] + [f"• <code>{r['ticket_id']}</code> — {r['category']} (<b>{r['status']}</b>)" for r in rows]))
-        return
-    answer_callback(cb_id)
-@app.route("/webhook", methods=["POST"])
-def telegram_webhook():
-    secret_header = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
-    if WEBHOOK_SECRET and secret_header and secret_header != WEBHOOK_SECRET:
-        return jsonify({"ok": False, "error": "Unauthorized"}), 403
-    update = request.get_json(silent=True) or {}
-    if "callback_query" in update:
-        handle_callback(update["callback_query"])
-        return jsonify({"ok": True})
-    msg = update.get("message") or update.get("edited_message")
-    if not msg:
-        return jsonify({"ok": True})
-    chat_id = msg.get("chat", {}).get("id")
-    tg_user = msg.get("from", {})
-    tg_id = tg_user.get("id")
-    text = (msg.get("text") or "").strip()
-    if not chat_id or not text:
-        return jsonify({"ok": True})
-    cmd = text.split()[0].split("@")[0].lower()
-    if cmd == "/start": handle_start(chat_id, tg_user)
-    elif cmd == "/balance": handle_balance(chat_id, tg_id)
-    elif cmd == "/assets": handle_assets(chat_id)
-    elif cmd == "/deposit": handle_deposit(chat_id, tg_id)
-    elif cmd == "/withdraw": handle_withdraw(chat_id, tg_id)
-    elif cmd == "/account": handle_account(chat_id, tg_id)
-    elif cmd == "/security": handle_security(chat_id, tg_id)
-    elif cmd == "/sessions": handle_sessions(chat_id, tg_id)
-    elif cmd == "/apps": handle_apps(chat_id)
-    elif cmd == "/settings": handle_settings(chat_id, tg_id)
-    elif cmd == "/support": handle_support(chat_id)
-    else: handle_help(chat_id)
-    return jsonify({"ok": True})
-
-@app.route("/health")
-def health():
-    return jsonify({"status": "ok", "service": "PRIVE Wallet V1"})
-
-MINI_APP_HTML = """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>PRIVE Wallet</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
-<style>
-  :root { --bg:#0d1321; --card:#172033; --border:#273452; --text:#f3f6ff; --muted:#9fb0d0; --accent:#7c8cff; }
-  * { box-sizing:border-box; margin:0; padding:0; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; }
-  body { background:var(--bg); color:var(--text); padding:20px 16px 40px; }
-  .brand { font-size:24px; font-weight:800; letter-spacing:2px; }
-  .tagline { font-size:11px; color:var(--muted); letter-spacing:1.5px; margin-top:2px; margin-bottom:18px; }
-  .tabs { display:flex; gap:8px; overflow-x:auto; margin-bottom:22px; }
-  .tab { background:#e8ecf8; color:#111827; border:none; border-radius:10px; padding:10px 16px; font-weight:700; font-size:14px; cursor:pointer; white-space:nowrap; }
-  .tab.active { background:var(--accent); color:#fff; }
-  .eyebrow { font-size:11px; letter-spacing:1.5px; color:var(--muted); text-transform:uppercase; margin-bottom:8px; }
-  h1 { font-size:28px; margin-bottom:8px; }
-  .sub { color:var(--muted); font-size:14px; margin-bottom:18px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px; margin-bottom:16px; }
-  .bal-label { color:var(--muted); font-size:13px; margin-bottom:6px; }
-  .bal-value { font-size:32px; font-weight:800; margin-bottom:6px; }
-  .bal-note { color:var(--muted); font-size:13px; margin-bottom:16px; }
-  .actions { display:flex; gap:10px; }
-  .btn { border:none; border-radius:10px; padding:10px 16px; font-weight:700; cursor:pointer; font-size:14px; }
-  .btn-primary { background:#f3f6ff; color:#0d1321; }
-  .btn-sec { background:#232f4b; color:#e5ecff; }
-  .section-title { font-size:18px; font-weight:700; margin:18px 0 12px; }
-  .asset-row { display:flex; justify-content:space-between; align-items:center; background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; margin-bottom:10px; }
-  .asset-sym { font-weight:700; font-size:16px; }
-  .asset-name { color:var(--muted); font-size:13px; }
-  .hidden { display:none; }
-</style>
-</head>
-<body>
-  <div class="brand">PRIVE</div>
-  <div class="tagline">A PRIVATE DIGITAL ECOSYSTEM</div>
-  <div class="tabs">
-    <button class="tab active" onclick="showTab('home', this)">Home</button>
-    <button class="tab" onclick="showTab('assets', this)">Assets</button>
-    <button class="tab" onclick="showTab('apps', this)">Mini Apps</button>
-    <button class="tab" onclick="showTab('account', this)">Account</button>
-  </div>
-  <div id="tab-home">
-    <div class="eyebrow">YOUR DIGITAL ASSETS</div>
-    <h1>Welcome to PRIVE</h1>
-    <p class="sub">Your digital assets, organised in one place.</p>
-    <div class="card">
-      <div class="bal-label">Wallet balance</div>
-      <div class="bal-value">Demo mode</div>
-      <div class="bal-note">Real balances are not connected yet.</div>
-      <div class="actions">
-        <button class="btn btn-primary" onclick="alert('Use /deposit in the bot for deposit preview.')">Receive</button>
-        <button class="btn btn-sec" onclick="alert('KYC required before withdrawal. Use /withdraw in the bot.')">Send</button>
-        <button class="btn btn-sec" onclick="alert('Swap is not enabled in V1.')">Swap</button>
-      </div>
-    </div>
-    <div class="section-title">Your assets</div>
-    <div class="asset-row"><div><div class="asset-sym">USDT</div><div class="asset-name">Tether</div></div><div class="asset-sym">0.00</div></div>
-    <div class="asset-row"><div><div class="asset-sym">USDC</div><div class="asset-name">USD Coin</div></div><div class="asset-sym">0.00</div></div>
-  </div>
-  <div id="tab-assets" class="hidden">
-    <div class="section-title">Supported Assets</div>
-    <div class="asset-row"><div><div class="asset-sym">USDT</div><div class="asset-name">TRC20 • BEP20 • ERC20 • Polygon</div></div><div class="asset-sym">0.00</div></div>
-    <div class="asset-row"><div><div class="asset-sym">USDC</div><div class="asset-name">ERC20 • BEP20 • Polygon</div></div><div class="asset-sym">0.00</div></div>
-    <div class="asset-row"><div><div class="asset-sym">BTC</div><div class="asset-name">Bitcoin</div></div><div class="asset-sym">0.0000</div></div>
-    <div class="asset-row"><div><div class="asset-sym">ETH</div><div class="asset-name">Ethereum</div></div><div class="asset-sym">0.0000</div></div>
-    <div class="asset-row"><div><div class="asset-sym">SOL</div><div class="asset-name">Solana</div></div><div class="asset-sym">0.00</div></div>
-    <div class="asset-row"><div><div class="asset-sym">TRX</div><div class="asset-name">TRON</div></div><div class="asset-sym">0.00</div></div>
-    <div class="asset-row"><div><div class="asset-sym">BNB</div><div class="asset-name">BNB Smart Chain</div></div><div class="asset-sym">0.00</div></div>
-  </div>
-  <div id="tab-apps" class="hidden">
-    <div class="section-title">PRIVE Mini Apps</div>
-    <div class="asset-row"><div><div class="asset-sym">💼 PRIVE Wallet</div><div class="asset-name">Manage your digital assets</div></div><div class="asset-name">Active</div></div>
-    <div class="asset-row"><div><div class="asset-sym">🛍️ PRIVE Mart</div><div class="asset-name">Coming Soon</div></div><div class="asset-name">Soon</div></div>
-    <div class="asset-row"><div><div class="asset-sym">🎮 PRIVE Play</div><div class="asset-name">Coming Soon</div></div><div class="asset-name">Soon</div></div>
-  </div>
-  <div id="tab-account" class="hidden">
-    <div class="section-title">Account</div>
-    <div class="card">
-      <div class="bal-label">PRIVE ID & Verification</div>
-      <div class="bal-note">Use <b>/account</b>, <b>/security</b>, <b>/settings</b>, or <b>/support</b> in Telegram chat.</div>
-      <div class="actions"><button class="btn btn-primary" onclick="alert('KYC connects to your approved provider in production.')">Complete KYC</button></div>
-    </div>
-  </div>
-<script>
-  if (window.Telegram && window.Telegram.WebApp) {
-    window.Telegram.WebApp.ready();
-    window.Telegram.WebApp.expand();
-  }
-  function showTab(name, el) {
-    ['home','assets','apps','account'].forEach(t => document.getElementById('tab-' + t).classList.add('hidden'));
-    document.getElementById('tab-' + name).classList.remove('hidden');
-    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-    el.classList.add('active');
-  }
-</script>
-</body>
-</html>
-"""
-
-@app.route("/")
-def index():
-    return render_template_string(MINI_APP_HTML)
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
