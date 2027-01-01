@@ -94,7 +94,10 @@ def init_db():
         ("prive_mart", "🛍️ PRIVE Mart", "Coming Soon", "coming_soon", ""),
         ("prive_play", "🎮 PRIVE Play", "Coming Soon", "coming_soon", ""),
     ]:
-        cur.execute("INSERT OR IGNORE INTO mini_apps (code, name, description, status, url) VALUES (?, ?, ?, ?, ?)", (code, name, desc, status, url))
+        cur.execute(
+            "INSERT OR IGNORE INTO mini_apps (code, name, description, status, url) VALUES (?, ?, ?, ?, ?)",
+            (code, name, desc, status, url),
+        )
     conn.commit()
     conn.close()
 
@@ -154,7 +157,10 @@ def get_user(telegram_id):
 
 def log_security_event(telegram_id, prive_id, event_type, details=""):
     conn = get_db()
-    conn.execute("INSERT INTO security_events (telegram_id, prive_id, event_type, details) VALUES (?, ?, ?, ?)", (telegram_id, prive_id, event_type, details))
+    conn.execute(
+        "INSERT INTO security_events (telegram_id, prive_id, event_type, details) VALUES (?, ?, ?, ?)",
+        (telegram_id, prive_id, event_type, details),
+    )
     conn.commit()
     conn.close()
 
@@ -165,11 +171,20 @@ def create_prive_id(telegram_id, username, first_name):
         conn.close()
         return existing
     prive_id = gen_ref("PRV")
-    conn.execute("INSERT INTO users (telegram_id, username, first_name, prive_id, status, kyc_status) VALUES (?, ?, ?, ?, 'active', 'Not Started')", (telegram_id, username or "", first_name or "", prive_id))
+    conn.execute(
+        "INSERT INTO users (telegram_id, username, first_name, prive_id, status, kyc_status) VALUES (?, ?, ?, ?, 'active', 'Not Started')",
+        (telegram_id, username or "", first_name or "", prive_id),
+    )
     for asset in SUPPORTED_ASSETS:
-        conn.execute("INSERT OR IGNORE INTO wallet_balances (prive_id, asset, available, locked, pending) VALUES (?, ?, 0.0, 0.0, 0.0)", (prive_id, asset["symbol"]))
+        conn.execute(
+            "INSERT OR IGNORE INTO wallet_balances (prive_id, asset, available, locked, pending) VALUES (?, ?, 0.0, 0.0, 0.0)",
+            (prive_id, asset["symbol"]),
+        )
     conn.execute("INSERT OR IGNORE INTO user_settings (prive_id) VALUES (?)", (prive_id,))
-    conn.execute("INSERT INTO active_sessions (prive_id, device, platform, status) VALUES (?, 'Telegram Mobile', 'Telegram', 'Active')", (prive_id,))
+    conn.execute(
+        "INSERT INTO active_sessions (prive_id, device, platform, status) VALUES (?, 'Telegram Mobile', 'Telegram', 'Active')",
+        (prive_id,),
+    )
     conn.commit()
     user = conn.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,)).fetchone()
     conn.close()
@@ -190,13 +205,19 @@ def get_total_usd(balances):
 
 def get_or_create_deposit_address(prive_id, asset, network):
     conn = get_db()
-    row = conn.execute("SELECT address FROM deposit_addresses WHERE prive_id = ? AND asset = ? AND network = ?", (prive_id, asset, network)).fetchone()
+    row = conn.execute(
+        "SELECT address FROM deposit_addresses WHERE prive_id = ? AND asset = ? AND network = ?",
+        (prive_id, asset, network),
+    ).fetchone()
     if row:
         conn.close()
         return row["address"]
     digest = hashlib.sha256(f"{prive_id}:{asset}:{network}".encode()).hexdigest()[:24]
     addr = f"T{digest[:10]}...{digest[-6:]}" if network == "TRC20" else f"0x{digest[:8]}...{digest[-6:]}"
-    conn.execute("INSERT INTO deposit_addresses (prive_id, asset, network, address, status) VALUES (?, ?, ?, ?, 'Active')", (prive_id, asset, network, addr))
+    conn.execute(
+        "INSERT INTO deposit_addresses (prive_id, asset, network, address, status) VALUES (?, ?, ?, ?, 'Active')",
+        (prive_id, asset, network, addr),
+    )
     conn.commit()
     conn.close()
     return addr
@@ -280,7 +301,12 @@ def handle_balance(chat_id, tg_id):
         return
     b = get_balances(user["prive_id"])
     total_usd = get_total_usd(b)
-    text = f"💼 <b>YOUR PRIVE BALANCE</b>\n\n<b>$ {total_usd:,.2f}</b>\n💵 USDT — {b['USDT']['available']:,.2f}\n🪙 BTC — {b['BTC']['available']:.4f}\n🔷 ETH — {b['ETH']['available']:.4f}"
+    text = (
+        f"💼 <b>YOUR PRIVE BALANCE</b>\n\n<b>$ {total_usd:,.2f}</b>\n"
+        f"💵 USDT — {b['USDT']['available']:,.2f}\n"
+        f"🪙 BTC — {b['BTC']['available']:.4f}\n"
+        f"🔷 ETH — {b['ETH']['available']:.4f}"
+    )
     send_message(chat_id, text, {"inline_keyboard": [[{"text": "📊 All Assets", "callback_data": "view_all_assets"}], [{"text": "💼 Open Wallet", "web_app": {"url": APP_URL}}]]})
 
 def handle_assets(chat_id):
@@ -409,7 +435,7 @@ def handle_callback(cb):
         user = get_user(tg_user["id"])
         tid = gen_ref("TKT")
         conn = get_db()
-                conn.execute(
+        conn.execute(
             "INSERT INTO support_tickets (ticket_id, telegram_id, prive_id, category, status) VALUES (?, ?, ?, ?, 'Open')",
             (tid, tg_user["id"], user["prive_id"] if user else None, cat),
         )
