@@ -11,8 +11,7 @@ APP_URL = os.environ.get("APP_URL", "https://mohdshahid93-1.onrender.com").strip
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "PRIVE_Wallet_2027_Secure_91xK7p").strip()
 DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
 SUPPORT_USERNAME = "@privein"
-BANNER_FILENAME = "PRIVE_welcome_640x360.png"
-
+BANNER_FILENAME = "PRIVE_welcome_640x360%20(1).png"
 SUPPORTED_ASSETS = [
     {"symbol": "USDT", "name": "Tether USD", "networks": ["TRC20", "BEP20", "ERC20", "Polygon"], "price_usd": 1.0},
     {"symbol": "USDC", "name": "USD Coin", "networks": ["ERC20", "BEP20", "Polygon"], "price_usd": 1.0},
