@@ -20,10 +20,16 @@ SUPPORT_LINK = "https://t.me/privein"
 COINS = {
     "usdttrc20": "USDT (TRC20)",
     "usdtbsc": "USDT (BEP20)",
+    "usdterc20": "USDT (ERC20)",
+    "usdtsol": "USDT (SOL)",
+    "usdcerc20": "USDC (ERC20)",
     "btc": "BTC",
     "eth": "ETH",
     "sol": "SOL",
     "trx": "TRX",
+    "bnbbsc": "BNB (BEP20)",
+    "ltc": "LTC",
+    "ton": "TON",
 }
 
 USE_PG = bool(DATABASE_URL)
@@ -71,6 +77,16 @@ def init_db():
         """)
         db_exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_usd NUMERIC(18, 2) DEFAULT 0.00")
         db_exec("""
+        CREATE TABLE IF NOT EXISTS user_addresses (
+            telegram_id BIGINT,
+            pay_currency TEXT,
+            pay_address TEXT,
+            order_id TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (telegram_id, pay_currency)
+        )
+        """)
+        db_exec("""
         CREATE TABLE IF NOT EXISTS deposits (
             order_id TEXT PRIMARY KEY,
             telegram_id BIGINT,
@@ -83,9 +99,6 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
-        db_exec("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS pay_address TEXT")
-        db_exec("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS pay_amount TEXT")
-        db_exec("ALTER TABLE deposits ADD COLUMN IF NOT EXISTS pay_currency TEXT")
     else:
         db_exec("""
         CREATE TABLE IF NOT EXISTS users (
@@ -96,6 +109,16 @@ def init_db():
             kyc_status TEXT DEFAULT 'Not Started',
             balance_usd REAL DEFAULT 0.00,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS user_addresses (
+            telegram_id INTEGER,
+            pay_currency TEXT,
+            pay_address TEXT,
+            order_id TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (telegram_id, pay_currency)
         )
         """)
         db_exec("""
@@ -132,6 +155,52 @@ def create_user(tg_id, username):
     return get_user(tg_id)
 
 
+def get_or_create_permanent_address(tg_id, pay_currency):
+    saved = db_exec(
+        "SELECT * FROM user_addresses WHERE telegram_id = %s AND pay_currency = %s",
+        (tg_id, pay_currency),
+        fetch=True,
+    )
+    if saved and saved.get("pay_address"):
+        return saved["pay_address"], None
+
+    if not NOWPAYMENTS_API_KEY:
+        return None, "NOWPAYMENTS_API_KEY missing"
+
+    order_id = f"PRV-{tg_id}-{pay_currency.upper()}-PERM"
+    payload = {
+        "price_amount": 15.0,
+        "price_currency": "usd",
+        "pay_currency": pay_currency,
+        "order_id": order_id,
+        "order_description": f"PRIVE Permanent {pay_currency.upper()} Address",
+        "ipn_callback_url": f"{APP_URL}/nowpayments/ipn",
+    }
+    headers = {
+        "x-api-key": NOWPAYMENTS_API_KEY,
+        "Content-Type": "application/json",
+    }
+    try:
+        r = requests.post(
+            "https://api.nowpayments.io/v1/payment",
+            headers=headers,
+            json=payload,
+            timeout=15,
+        )
+        data = r.json()
+        pay_address = data.get("pay_address")
+        if pay_address:
+            db_exec(
+                "INSERT INTO user_addresses (telegram_id, pay_currency, pay_address, order_id) "
+                "VALUES (%s, %s, %s, %s)",
+                (tg_id, pay_currency, pay_address, order_id),
+            )
+            return pay_address, None
+        return None, data.get("message", "Network temporarily unavailable")
+    except Exception as e:
+        return None, str(e)
+
+
 def get_live_prices():
     symbols = ["BTC", "ETH", "SOL", "TRX", "BNB"]
     lines = []
@@ -153,49 +222,6 @@ def get_live_prices():
     return "\n".join(lines)
 
 
-def create_direct_payment(tg_id, pay_currency, amount_usd):
-    if not NOWPAYMENTS_API_KEY:
-        return None, "NOWPAYMENTS_API_KEY missing"
-    order_id = f"PRV-{tg_id}-{secrets.token_hex(3).upper()}"
-    payload = {
-        "price_amount": float(amount_usd),
-        "price_currency": "usd",
-        "pay_currency": pay_currency,
-        "order_id": order_id,
-        "order_description": f"PRIVE Wallet Deposit (${amount_usd})",
-        "ipn_callback_url": f"{APP_URL}/nowpayments/ipn",
-    }
-    headers = {
-        "x-api-key": NOWPAYMENTS_API_KEY,
-        "Content-Type": "application/json",
-    }
-    try:
-        r = requests.post(
-            "https://api.nowpayments.io/v1/payment",
-            headers=headers,
-            json=payload,
-            timeout=15,
-        )
-        data = r.json()
-        pay_address = data.get("pay_address")
-        pay_amount = data.get("pay_amount")
-        if pay_address:
-            db_exec(
-                "INSERT INTO deposits (order_id, telegram_id, amount_usd, status, pay_address, pay_amount, pay_currency) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (order_id, tg_id, float(amount_usd), "pending", pay_address, str(pay_amount), pay_currency),
-            )
-            return {
-                "order_id": order_id,
-                "pay_address": pay_address,
-                "pay_amount": pay_amount,
-                "pay_currency": pay_currency,
-            }, None
-        return None, data.get("message", "Could not generate address")
-    except Exception as e:
-        return None, str(e)
-
-
 def kb_guest():
     return {
         "keyboard": [[{"text": "Create ID"}, {"text": "Support"}]],
@@ -212,6 +238,37 @@ def kb_member():
         ],
         "resize_keyboard": True,
         "is_persistent": True,
+    }
+
+
+def kb_deposit_networks():
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "USDT · TRC20", "callback_data": "net:usdttrc20"},
+                {"text": "USDT · BEP20", "callback_data": "net:usdtbsc"},
+            ],
+            [
+                {"text": "USDT · ERC20", "callback_data": "net:usdterc20"},
+                {"text": "USDT · SOL", "callback_data": "net:usdtsol"},
+            ],
+            [
+                {"text": "USDC · ERC20", "callback_data": "net:usdcerc20"},
+                {"text": "BTC", "callback_data": "net:btc"},
+            ],
+            [
+                {"text": "ETH", "callback_data": "net:eth"},
+                {"text": "SOL", "callback_data": "net:sol"},
+            ],
+            [
+                {"text": "TRX", "callback_data": "net:trx"},
+                {"text": "BNB · BEP20", "callback_data": "net:bnbbsc"},
+            ],
+            [
+                {"text": "LTC", "callback_data": "net:ltc"},
+                {"text": "TON", "callback_data": "net:ton"},
+            ],
+        ]
     }
 def tg_post(method, payload):
     if not BOT_TOKEN:
@@ -237,6 +294,19 @@ def send_msg(chat_id, text, reply_markup=None):
     if reply_markup:
         p["reply_markup"] = reply_markup
     return tg_post("sendMessage", p)
+
+
+def edit_msg(chat_id, message_id, text, reply_markup=None):
+    p = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        p["reply_markup"] = reply_markup
+    return tg_post("editMessageText", p)
 
 
 def send_start_photo(chat_id, caption, reply_markup):
@@ -300,11 +370,11 @@ def mini_app():
         <p class="title">◆ PRIVE</p>
         <p class="sub">Private Digital Ecosystem</p>
         <p class="bal">$0.00</p>
-        <span class="badge">Connected · Direct Address Active</span>
+        <span class="badge">Connected · Permanent Addresses Active</span>
       </div>
       <div class="card">
         <p style="margin:0 0 8px;font-weight:600;">Mini App V1</p>
-        <p class="sub">Use Telegram menu for instant crypto deposits &amp; live rates.</p>
+        <p class="sub">Use Telegram menu for permanent deposit addresses &amp; live rates.</p>
       </div>
     </body>
     </html>
@@ -331,25 +401,33 @@ def nowpayments_ipn():
             return jsonify({"ok": False, "error": "invalid signature"}), 403
 
     order_id = data.get("order_id", "")
+    payment_id = str(data.get("payment_id", order_id))
     payment_status = data.get("payment_status", "")
-    if order_id and payment_status in ("finished", "confirmed"):
-        dep = db_exec("SELECT * FROM deposits WHERE order_id = %s", (order_id,), fetch=True)
-        if dep and dep["status"] != "paid":
-            amount = float(dep["amount_usd"])
-            tg_id = dep["telegram_id"]
-            db_exec("UPDATE deposits SET status = 'paid' WHERE order_id = %s", (order_id,))
-            db_exec(
-                "UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s",
-                (amount, tg_id),
-            )
-            send_msg(
-                tg_id,
-                f"◆ <b>Deposit Confirmed</b>\n\n"
-                f"▸ <b>Amount:</b> +${amount:,.2f}\n"
-                f"▸ <b>Order:</b> <code>{order_id}</code>\n"
-                f"▸ Your PRIVE balance has been credited.",
-                kb_member(),
-            )
+    amount_usd = float(data.get("price_amount") or data.get("actually_paid") or 0)
+
+    if payment_status in ("finished", "confirmed") and order_id.startswith("PRV-"):
+        parts = order_id.split("-")
+        if len(parts) >= 2 and parts[1].isdigit():
+            tg_id = int(parts[1])
+            already = db_exec("SELECT * FROM deposits WHERE order_id = %s", (payment_id,), fetch=True)
+            if not already:
+                db_exec(
+                    "INSERT INTO deposits (order_id, telegram_id, amount_usd, status, pay_currency) "
+                    "VALUES (%s, %s, %s, 'paid', %s)",
+                    (payment_id, tg_id, amount_usd, data.get("pay_currency", "")),
+                )
+                db_exec(
+                    "UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s",
+                    (amount_usd, tg_id),
+                )
+                send_msg(
+                    tg_id,
+                    f"◆ <b>Deposit Confirmed</b>\n\n"
+                    f"▸ <b>Amount:</b> +${amount_usd:,.2f}\n"
+                    f"▸ <b>Payment ID:</b> <code>{payment_id}</code>\n"
+                    f"▸ Your PRIVE balance has been credited.",
+                    kb_member(),
+                )
     return jsonify({"ok": True}), 200
 
 
@@ -363,48 +441,50 @@ def webhook():
         cb = update["callback_query"]
         cb_id = cb.get("id")
         data = cb.get("data", "")
-        chat_id = ((cb.get("message") or {}).get("chat") or {}).get("id")
+        msg = cb.get("message") or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        message_id = msg.get("message_id")
         tg_id = (cb.get("from") or {}).get("id")
         tg_post("answerCallbackQuery", {"callback_query_id": cb_id})
 
-        if data.startswith("coin:") and chat_id and tg_id:
+        if data == "dep:back" and chat_id and message_id:
+            edit_msg(
+                chat_id,
+                message_id,
+                "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:",
+                kb_deposit_networks(),
+            )
+        elif data.startswith("net:") and chat_id and message_id and tg_id:
             coin_code = data.split(":")[1]
             coin_label = COINS.get(coin_code, coin_code.upper())
-            send_msg(
-                chat_id,
-                f"◆ <b>{coin_label} Deposit</b>\n\nSelect USD amount to generate your wallet address:",
-                {
-                    "inline_keyboard": [
-                        [
-                            {"text": "$10", "callback_data": f"pay:{coin_code}:10"},
-                            {"text": "$25", "callback_data": f"pay:{coin_code}:25"},
-                        ],
-                        [
-                            {"text": "$50", "callback_data": f"pay:{coin_code}:50"},
-                            {"text": "$100", "callback_data": f"pay:{coin_code}:100"},
-                        ],
-                    ]
-                },
-            )
-        elif data.startswith("pay:") and chat_id and tg_id:
-            _, coin_code, amt_str = data.split(":")
-            amount = int(amt_str)
-            coin_label = COINS.get(coin_code, coin_code.upper())
-            res, err = create_direct_payment(tg_id, coin_code, amount)
-            if res:
-                send_msg(
+            address, err = get_or_create_permanent_address(tg_id, coin_code)
+            if address:
+                edit_msg(
                     chat_id,
+                    message_id,
                     f"◆ <b>{coin_label} Deposit Address</b>\n\n"
-                    f"▸ <b>Send Exactly:</b> <code>{res['pay_amount']}</code> {coin_label}\n"
-                    f"▸ <b>Value:</b> ${amount:.2f} USD\n"
-                    f"▸ <b>Order:</b> <code>{res['order_id']}</code>\n\n"
-                    f"<b>Tap address to copy:</b>\n"
-                    f"<code>{res['pay_address']}</code>\n\n"
-                    f"<blockquote>Payment confirms automatically. Only send {coin_label} on the matching network.</blockquote>",
-                    kb_member(),
+                    f"<b>Permanent Address (Tap to Copy):</b>\n"
+                    f"<code>{address}</code>\n\n"
+                    f"<blockquote>This is your personal permanent {coin_label} address. "
+                    f"Send only <b>{coin_label}</b> on the matching network. "
+                    f"Deposits credit automatically after confirmation.</blockquote>",
+                    {
+                        "inline_keyboard": [
+                            [{"text": "← Back to Networks", "callback_data": "dep:back"}]
+                        ]
+                    },
                 )
             else:
-                send_msg(chat_id, f"◆ <b>Deposit Error</b>\n\n▸ {err}", kb_member())
+                edit_msg(
+                    chat_id,
+                    message_id,
+                    f"◆ <b>{coin_label} Unavailable</b>\n\n▸ {err}",
+                    {
+                        "inline_keyboard": [
+                            [{"text": "← Back to Networks", "callback_data": "dep:back"}]
+                        ]
+                    },
+                )
         return jsonify({"ok": True}), 200
 
     msg = update.get("message") or {}
@@ -468,23 +548,8 @@ def webhook():
         if user:
             send_msg(
                 chat_id,
-                "◆ <b>Select Deposit Asset</b>\n\nChoose a coin to get your direct deposit address:",
-                {
-                    "inline_keyboard": [
-                        [
-                            {"text": "USDT (TRC20)", "callback_data": "coin:usdttrc20"},
-                            {"text": "USDT (BEP20)", "callback_data": "coin:usdtbsc"},
-                        ],
-                        [
-                            {"text": "BTC", "callback_data": "coin:btc"},
-                            {"text": "ETH", "callback_data": "coin:eth"},
-                        ],
-                        [
-                            {"text": "SOL", "callback_data": "coin:sol"},
-                            {"text": "TRX", "callback_data": "coin:trx"},
-                        ],
-                    ]
-                },
+                "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:",
+                kb_deposit_networks(),
             )
         else:
             handle_start(chat_id, tg_id)
