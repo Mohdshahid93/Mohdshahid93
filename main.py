@@ -103,14 +103,14 @@ def send_start_photo(chat_id, caption, reply_markup):
 def handle_start(chat_id, tg_id):
     user = get_user(tg_id)
     caption = (
-        "✨ <b>PRIVE</b>  ·  <i>Private Digital Ecosystem</i>\n\n"
+        "<b>PRIVE</b>  ·  <i>Private Digital Ecosystem</i>\n\n"
         "<blockquote>One private place for your wallet, swaps &amp; protected trades.</blockquote>\n\n"
-        "💼 Hold, send, receive &amp; swap USDT, BTC, ETH &amp; SOL\n"
-        "🛡️ Built-in escrow &amp; middleman support\n"
-        "🧩 Verified groups &amp; future Mini Apps\n\n"
-        "🔗 <a href=\"https://t.me/privenotices\">News</a>  ·  "
+        "▸ Hold, send, receive &amp; swap USDT, BTC, ETH &amp; SOL\n"
+        "▸ Built-in escrow &amp; middleman support\n"
+        "▸ Verified groups &amp; future Mini Apps\n\n"
+        "<a href=\"https://t.me/privenotices\">News</a>  ·  "
         "<a href=\"https://t.me/privehq\">Community</a>  ·  "
-        "<a href=\"https://t.me/prive_network\">Channel</a>"
+        "<a href=\"https://t.me/prive_network\">Channel</a>  ↗"
     )
     send_start_photo(chat_id, caption, kb_member() if user else kb_guest())
 
@@ -136,30 +136,38 @@ def webhook():
     elif text == "Create ID":
         user = create_user(tg_id, tg_user.get("username"))
         msg_text = (
-            "✅ <b>PRIVE ID Activated!</b>\n\n"
-            "<blockquote>Welcome to PRIVE. Your private account is ready to use.</blockquote>\n\n"
-            f"🆔 <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n"
-            "🟢 <b>Status:</b> Active\n"
-            "🔐 <b>KYC:</b> Not Started\n\n"
-            "Use the buttons below to manage your wallet, or tap <b>Open Wallet</b> to launch the app."
+            "◆ <b>PRIVE ID Activated</b>\n\n"
+            "<blockquote>Welcome to PRIVE. Your private account is ready.</blockquote>\n\n"
+            f"▸ <b>ID:</b> <code>{user['prive_id']}</code>\n"
+            "▸ <b>Status:</b> Active\n"
+            "▸ <b>KYC:</b> Not Started\n\n"
+            "Use the menu below or tap <b>Open Wallet</b> to launch the app."
         )
         send_msg(chat_id, msg_text, kb_member())
     elif text == "Support":
-        send_msg(chat_id, f"🎧 <b>PRIVE Support</b>\n\nContact: <a href=\"{SUPPORT_LINK}\">@privein</a>", kb_guest() if not get_user(tg_id) else kb_member())
+        send_msg(
+            chat_id,
+            f"◆ <b>PRIVE Support</b>\n\n▸ Official Help: <a href=\"{SUPPORT_LINK}\">@privein</a>  ↗",
+            kb_guest() if not get_user(tg_id) else kb_member(),
+        )
     elif text == "Balance":
         user = get_user(tg_id)
         if user:
-            send_msg(chat_id, f"💼 <b>Your Balance</b>\n\n<b>$0.00</b>\n🆔 <code>{user['prive_id']}</code>", kb_member())
+            send_msg(chat_id, f"◆ <b>Your Balance</b>\n\n<b>$0.00</b>\n▸ <code>{user['prive_id']}</code>", kb_member())
         else:
             handle_start(chat_id, tg_id)
     elif text == "Account":
         user = get_user(tg_id)
         if user:
-            send_msg(chat_id, f"👤 <b>My Account</b>\n\n🆔 <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n🟢 <b>Status:</b> Active\n🔐 <b>KYC:</b> Not Started", kb_member())
+            send_msg(
+                chat_id,
+                f"◆ <b>My Account</b>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> Active\n▸ <b>KYC:</b> Not Started",
+                kb_member(),
+            )
         else:
             handle_start(chat_id, tg_id)
     elif text in ("Deposit", "Withdraw"):
-        send_msg(chat_id, f"💳 <b>{text}</b>\n\nComing soon — provider integration pending.", kb_member())
+        send_msg(chat_id, f"◆ <b>{text}</b>\n\n▸ Coming soon — provider integration pending.", kb_member())
     else:
         handle_start(chat_id, tg_id)
     return jsonify({"ok": True}), 200
