@@ -731,7 +731,6 @@ def mini_app():
         const tg = window.Telegram && window.Telegram.WebApp;
         if (tg) { tg.ready(); tg.expand(); }
         const tgId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "";
-
         function go(name) {
           document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
           document.querySelectorAll(".nav button").forEach(b => b.classList.remove("active"));
@@ -751,8 +750,7 @@ def mini_app():
           const out = document.getElementById("depOut");
           out.innerHTML = '<p class="sub">Loading address...</p>';
           fetch("/api/deposit_address?tg_id=" + encodeURIComponent(tgId) + "&coin=" + encodeURIComponent(coin))
-            .then(r => r.json())
-            .then(d => {
+            .then(r => r.json()).then(d => {
               if (!d.ok) { out.innerHTML = '<p class="sub">' + (d.error || "Error") + '</p>'; return; }
               out.innerHTML = '<div class="addr">' + d.address + '</div><button class="btn-ghost" style="margin-top:8px" onclick="copyTxt(\'' + d.address + '\')">Copy ' + d.label + ' Address</button>';
             });
@@ -763,8 +761,7 @@ def mini_app():
           const el = document.getElementById("swQuote");
           el.innerText = "Fetching live rate...";
           fetch("/api/swap_estimate?to=" + encodeURIComponent(to) + "&amount=" + encodeURIComponent(amt))
-            .then(r => r.json())
-            .then(d => {
+            .then(r => r.json()).then(d => {
               el.innerText = d.ok ? ("Estimated Receive: ~" + Number(d.to_amount).toFixed(6) + " " + to) : (d.error || "Unavailable");
             });
         }
@@ -783,28 +780,21 @@ def mini_app():
             out.innerHTML = '<p class="sub" style="margin-top:10px;color:#b9c7df">Order ID: ' + d.order_id + ' · Send ' + amount + ' USDT (TRC20) to:</p><div class="addr">' + d.payin_address + '</div><button class="btn-ghost" style="margin-top:8px" onclick="copyTxt(\'' + d.payin_address + '\')">Copy Send Address</button>';
           });
         }
-
         fetch("/api/me?tg_id=" + encodeURIComponent(tgId))
-          .then(r => r.json())
-          .then(d => {
+          .then(r => r.json()).then(d => {
             document.getElementById("priveId").innerText = "ID: " + (d.prive_id || "Guest");
             document.getElementById("accId").innerText = d.prive_id || "-";
             document.getElementById("accStatus").innerText = d.status || "-";
             document.getElementById("accKyc").innerText = d.kyc_status || "-";
             document.getElementById("balance").innerText = "$" + Number(d.balance_usd || 0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
             document.getElementById("statusBadge").innerText = d.ok ? "● Live" : "Guest";
-
-            const p = d.prices || {};
-            const h = d.holdings || {};
-            const usdt = Number(d.usdt_balance || 0);
+            const p = d.prices || {}, h = d.holdings || {}, usdt = Number(d.usdt_balance || 0);
             let aHtml = '<div class="row"><div><div class="sym">USDT</div><div class="sub">Tether USD</div></div><div class="val">' + usdt.toFixed(2) + '<div class="sub">$' + usdt.toFixed(2) + '</div></div></div>';
             ["BTC","ETH","SOL","TRX","BNB"].forEach(k => {
-              const qty = Number(h[k] || 0);
-              const usd = qty * Number(p[k] || 0);
+              const qty = Number(h[k] || 0), usd = qty * Number(p[k] || 0);
               aHtml += '<div class="row"><div><div class="sym">' + k + '</div><div class="sub">Spot Asset</div></div><div class="val">' + qty.toFixed(k==="TRX"?2:4) + '<div class="sub">$' + usd.toFixed(2) + '</div></div></div>';
             });
             document.getElementById("homeAssets").innerHTML = aHtml;
-
             const hist = d.history || [];
             if (hist.length) {
               document.getElementById("histList").innerHTML = hist.map(i =>
@@ -816,8 +806,6 @@ def mini_app():
     </body>
     </html>
     """, 200
-
-
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "db": "postgres" if USE_PG else "sqlite", "changenow": bool(CHANGENOW_API_KEY)}), 200
@@ -884,7 +872,7 @@ def webhook():
             sym = data.split(":")[1]
             clear_swap_session(tg_id)
             user = get_user(tg_id)
-                  bal = float((user or {}).get("balance_usd") or 0.0)
+            bal = float((user or {}).get("balance_usd") or 0.0)
             edit_msg(chat_id, message_id, f"◆ <b>Swap · USDT → {sym}</b>\n\n▸ <b>Available USDT:</b> ${bal:,.2f}\n\nSelect amount:", {"inline_keyboard": [[{"text": "$10", "callback_data": f"swgo:{sym}:10"}, {"text": "$25", "callback_data": f"swgo:{sym}:25"}], [{"text": "$50", "callback_data": f"swgo:{sym}:50"}, {"text": "$100", "callback_data": f"swgo:{sym}:100"}], [{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
         elif data.startswith("swgo:") and chat_id and message_id and tg_id:
             _, sym, amt_str = data.split(":")
