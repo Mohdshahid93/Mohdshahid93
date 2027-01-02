@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: prive-wallet
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn main:app --workers 1 --threads 4 --timeout 30 --bind 0.0.0.0:$PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.0
+      - key: SECRET_KEY
+        generateValue: true
+      - key: BOT_USERNAME
+        value: privewalletbot
+      - key: SUPPORT_USERNAME
+        value: privein
+      - key: WEBAPP_URL
+        value: https://mohdshahid93-1.onrender.com
+      - key: DATABASE_URL
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
