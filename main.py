@@ -32,6 +32,8 @@ COINS = {
     "ton": "TON",
 }
 
+SWAP_COINS = ["BTC", "ETH", "SOL", "TRX", "BNB"]
+
 USE_PG = bool(DATABASE_URL)
 if USE_PG:
     import psycopg2
@@ -99,6 +101,18 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS swaps (
+            swap_id TEXT PRIMARY KEY,
+            telegram_id BIGINT,
+            from_coin TEXT,
+            to_coin TEXT,
+            usd_amount NUMERIC(18, 2),
+            to_amount NUMERIC(24, 8),
+            rate NUMERIC(18, 6),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
     else:
         db_exec("""
         CREATE TABLE IF NOT EXISTS users (
@@ -134,6 +148,18 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
         """)
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS swaps (
+            swap_id TEXT PRIMARY KEY,
+            telegram_id INTEGER,
+            from_coin TEXT,
+            to_coin TEXT,
+            usd_amount REAL,
+            to_amount REAL,
+            rate REAL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
 
 init_db()
@@ -153,6 +179,32 @@ def create_user(tg_id, username):
         (tg_id, username or "", prive_id),
     )
     return get_user(tg_id)
+
+
+def get_spot_price(sym):
+    headers = {"User-Agent": "Mozilla/5.0"}
+    try:
+        r = requests.get(
+            f"https://api.coinbase.com/v2/prices/{sym}-USD/spot",
+            headers=headers,
+            timeout=6,
+        )
+        return float(r.json()["data"]["amount"])
+    except Exception:
+        return None
+
+
+def get_live_prices():
+    lines = []
+    for sym in SWAP_COINS:
+        price = get_spot_price(sym)
+        if price is None:
+            lines.append(f"▸ <b>{sym}:</b> N/A")
+        elif price >= 100:
+            lines.append(f"▸ <b>{sym}:</b> ${price:,.2f}")
+        else:
+            lines.append(f"▸ <b>{sym}:</b> ${price:,.4f}")
+    return "\n".join(lines)
 
 
 def get_or_create_permanent_address(tg_id, pay_currency):
@@ -201,27 +253,6 @@ def get_or_create_permanent_address(tg_id, pay_currency):
         return None, str(e)
 
 
-def get_live_prices():
-    symbols = ["BTC", "ETH", "SOL", "TRX", "BNB"]
-    lines = []
-    headers = {"User-Agent": "Mozilla/5.0"}
-    for sym in symbols:
-        try:
-            r = requests.get(
-                f"https://api.coinbase.com/v2/prices/{sym}-USD/spot",
-                headers=headers,
-                timeout=6,
-            )
-            price = float(r.json()["data"]["amount"])
-            if price >= 100:
-                lines.append(f"▸ <b>{sym}:</b> ${price:,.2f}")
-            else:
-                lines.append(f"▸ <b>{sym}:</b> ${price:,.4f}")
-        except Exception:
-            lines.append(f"▸ <b>{sym}:</b> N/A")
-    return "\n".join(lines)
-
-
 def kb_guest():
     return {
         "keyboard": [[{"text": "Create ID"}, {"text": "Support"}]],
@@ -235,6 +266,7 @@ def kb_member():
         "keyboard": [
             [{"text": "Balance"}, {"text": "Account"}],
             [{"text": "Deposit"}, {"text": "Withdraw"}],
+            [{"text": "Swap"}, {"text": "Support"}],
         ],
         "resize_keyboard": True,
         "is_persistent": True,
@@ -267,6 +299,24 @@ def kb_deposit_networks():
             [
                 {"text": "LTC", "callback_data": "net:ltc"},
                 {"text": "TON", "callback_data": "net:ton"},
+            ],
+        ]
+    }
+
+
+def kb_swap_coins():
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "USDT → BTC", "callback_data": "sw:BTC"},
+                {"text": "USDT → ETH", "callback_data": "sw:ETH"},
+            ],
+            [
+                {"text": "USDT → SOL", "callback_data": "sw:SOL"},
+                {"text": "USDT → TRX", "callback_data": "sw:TRX"},
+            ],
+            [
+                {"text": "USDT → BNB", "callback_data": "sw:BNB"},
             ],
         ]
     }
@@ -370,11 +420,11 @@ def mini_app():
         <p class="title">◆ PRIVE</p>
         <p class="sub">Private Digital Ecosystem</p>
         <p class="bal">$0.00</p>
-        <span class="badge">Connected · Permanent Addresses Active</span>
+        <span class="badge">Connected · Permanent Addresses + Swap Active</span>
       </div>
       <div class="card">
         <p style="margin:0 0 8px;font-weight:600;">Mini App V1</p>
-        <p class="sub">Use Telegram menu for permanent deposit addresses &amp; live rates.</p>
+        <p class="sub">Use Telegram menu for permanent deposit addresses, free swaps &amp; live rates.</p>
       </div>
     </body>
     </html>
@@ -468,22 +518,100 @@ def webhook():
                     f"<blockquote>This is your personal permanent {coin_label} address. "
                     f"Send only <b>{coin_label}</b> on the matching network. "
                     f"Deposits credit automatically after confirmation.</blockquote>",
-                    {
-                        "inline_keyboard": [
-                            [{"text": "← Back to Networks", "callback_data": "dep:back"}]
-                        ]
-                    },
+                    {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]},
                 )
             else:
                 edit_msg(
                     chat_id,
                     message_id,
                     f"◆ <b>{coin_label} Unavailable</b>\n\n▸ {err}",
+                    {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]},
+                )
+        elif data == "sw:back" and chat_id and message_id:
+            edit_msg(
+                chat_id,
+                message_id,
+                "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:",
+                kb_swap_coins(),
+            )
+        elif data.startswith("sw:") and chat_id and message_id and tg_id:
+            sym = data.split(":")[1]
+            price = get_spot_price(sym)
+            if not price:
+                edit_msg(
+                    chat_id,
+                    message_id,
+                    f"◆ <b>Swap {sym}</b>\n\n▸ Live rate unavailable right now. Try again.",
+                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
+                )
+            else:
+                user = get_user(tg_id)
+                bal = float((user or {}).get("balance_usd") or 0.0)
+                edit_msg(
+                    chat_id,
+                    message_id,
+                    f"◆ <b>Swap USDT → {sym}</b>\n\n"
+                    f"▸ <b>Live Rate:</b> 1 {sym} = ${price:,.4f}\n"
+                    f"▸ <b>Available Balance:</b> ${bal:,.2f}\n\n"
+                    f"Select USD amount to convert:",
                     {
                         "inline_keyboard": [
-                            [{"text": "← Back to Networks", "callback_data": "dep:back"}]
+                            [
+                                {"text": "$5", "callback_data": f"swgo:{sym}:5"},
+                                {"text": "$10", "callback_data": f"swgo:{sym}:10"},
+                            ],
+                            [
+                                {"text": "$25", "callback_data": f"swgo:{sym}:25"},
+                                {"text": "$50", "callback_data": f"swgo:{sym}:50"},
+                            ],
+                            [{"text": "← Back to Swap", "callback_data": "sw:back"}],
                         ]
                     },
+                )
+        elif data.startswith("swgo:") and chat_id and message_id and tg_id:
+            _, sym, amt_str = data.split(":")
+            usd_amt = float(amt_str)
+            user = get_user(tg_id)
+            bal = float((user or {}).get("balance_usd") or 0.0)
+            price = get_spot_price(sym)
+            if not price:
+                edit_msg(
+                    chat_id,
+                    message_id,
+                    "◆ <b>Swap Error</b>\n\n▸ Could not fetch live rate.",
+                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
+                )
+            elif bal < usd_amt:
+                edit_msg(
+                    chat_id,
+                    message_id,
+                    f"◆ <b>Insufficient Balance</b>\n\n"
+                    f"▸ <b>Required:</b> ${usd_amt:,.2f}\n"
+                    f"▸ <b>Available:</b> ${bal:,.2f}\n\n"
+                    f"Please deposit funds first to swap into <b>{sym}</b>.",
+                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
+                )
+            else:
+                to_amt = usd_amt / price
+                swap_id = f"SWP-{secrets.token_hex(4).upper()}"
+                db_exec(
+                    "UPDATE users SET balance_usd = balance_usd - %s WHERE telegram_id = %s",
+                    (usd_amt, tg_id),
+                )
+                db_exec(
+                    "INSERT INTO swaps (swap_id, telegram_id, from_coin, to_coin, usd_amount, to_amount, rate) "
+                    "VALUES (%s, %s, 'USDT', %s, %s, %s, %s)",
+                    (swap_id, tg_id, sym, usd_amt, to_amt, price),
+                )
+                edit_msg(
+                    chat_id,
+                    message_id,
+                    f"◆ <b>Swap Executed</b>\n\n"
+                    f"▸ <b>Sold:</b> ${usd_amt:,.2f} USDT\n"
+                    f"▸ <b>Received:</b> {to_amt:.6f} {sym}\n"
+                    f"▸ <b>Rate:</b> ${price:,.4f} / {sym}\n"
+                    f"▸ <b>Swap ID:</b> <code>{swap_id}</code>",
+                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
                 )
         return jsonify({"ok": True}), 200
 
@@ -550,6 +678,16 @@ def webhook():
                 chat_id,
                 "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:",
                 kb_deposit_networks(),
+            )
+        else:
+            handle_start(chat_id, tg_id)
+    elif text == "Swap":
+        user = get_user(tg_id)
+        if user:
+            send_msg(
+                chat_id,
+                "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:",
+                kb_swap_coins(),
             )
         else:
             handle_start(chat_id, tg_id)
