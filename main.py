@@ -1,5 +1,7 @@
 import os
 import json
+import hmac
+import hashlib
 import sqlite3
 import secrets
 import requests
@@ -7,8 +9,11 @@ from flask import Flask, request, jsonify
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "PRIVE_Wallet_2027_Secure_91xK7p").strip()
+APP_URL = os.environ.get("APP_URL", "https://mohdshahid93-1.onrender.com").rstrip("/")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
+NOWPAYMENTS_API_KEY = os.environ.get("NOWPAYMENTS_API_KEY", "").strip()
+NOWPAYMENTS_IPN_SECRET = os.environ.get("NOWPAYMENTS_IPN_SECRET", "").strip()
 BANNER_FILENAME = "banner.png"
 SUPPORT_LINK = "https://t.me/privein"
 
@@ -51,6 +56,18 @@ def init_db():
             prive_id TEXT UNIQUE,
             status TEXT DEFAULT 'active',
             kyc_status TEXT DEFAULT 'Not Started',
+            balance_usd NUMERIC(18, 2) DEFAULT 0.00,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        db_exec("ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_usd NUMERIC(18, 2) DEFAULT 0.00")
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS deposits (
+            order_id TEXT PRIMARY KEY,
+            telegram_id BIGINT,
+            amount_usd NUMERIC(18, 2),
+            status TEXT DEFAULT 'pending',
+            invoice_url TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
@@ -62,6 +79,17 @@ def init_db():
             prive_id TEXT UNIQUE,
             status TEXT DEFAULT 'active',
             kyc_status TEXT DEFAULT 'Not Started',
+            balance_usd REAL DEFAULT 0.00,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS deposits (
+            order_id TEXT PRIMARY KEY,
+            telegram_id INTEGER,
+            amount_usd REAL,
+            status TEXT DEFAULT 'pending',
+            invoice_url TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
         """)
@@ -105,6 +133,43 @@ def get_live_prices():
         except Exception:
             lines.append(f"▸ <b>{sym}:</b> N/A")
     return "\n".join(lines)
+
+
+def create_nowpayments_invoice(tg_id, amount_usd):
+    if not NOWPAYMENTS_API_KEY:
+        return None, "NOWPAYMENTS_API_KEY missing"
+    order_id = f"PRV-{tg_id}-{secrets.token_hex(3).upper()}"
+    payload = {
+        "price_amount": float(amount_usd),
+        "price_currency": "usd",
+        "order_id": order_id,
+        "order_description": f"PRIVE Wallet Deposit (${amount_usd})",
+        "ipn_callback_url": f"{APP_URL}/nowpayments/ipn",
+        "success_url": APP_URL,
+        "cancel_url": APP_URL,
+    }
+    headers = {
+        "x-api-key": NOWPAYMENTS_API_KEY,
+        "Content-Type": "application/json",
+    }
+    try:
+        r = requests.post(
+            "https://api.nowpayments.io/v1/invoice",
+            headers=headers,
+            json=payload,
+            timeout=15,
+        )
+        data = r.json()
+        inv_url = data.get("invoice_url")
+        if inv_url:
+            db_exec(
+                "INSERT INTO deposits (order_id, telegram_id, amount_usd, status, invoice_url) VALUES (%s, %s, %s, %s, %s)",
+                (order_id, tg_id, float(amount_usd), "pending", inv_url),
+            )
+            return {"order_id": order_id, "invoice_url": inv_url}, None
+        return None, data.get("message", "Invoice error")
+    except Exception as e:
+        return None, str(e)
 
 
 def kb_guest():
@@ -211,11 +276,11 @@ def mini_app():
         <p class="title">◆ PRIVE</p>
         <p class="sub">Private Digital Ecosystem</p>
         <p class="bal">$0.00</p>
-        <span class="badge">Connected · PostgreSQL Active</span>
+        <span class="badge">Connected · PostgreSQL + NOWPayments Active</span>
       </div>
       <div class="card">
         <p style="margin:0 0 8px;font-weight:600;">Mini App V1</p>
-        <p class="sub">Assets, deposits &amp; withdrawals integration coming next.</p>
+        <p class="sub">Use the Telegram menu to deposit &amp; check live balances.</p>
       </div>
     </body>
     </html>
@@ -227,11 +292,76 @@ def health():
     return jsonify({"status": "ok", "db": "postgres" if USE_PG else "sqlite"}), 200
 
 
+@app.route("/nowpayments/ipn", methods=["POST"])
+def nowpayments_ipn():
+    data = request.get_json(silent=True) or {}
+    if NOWPAYMENTS_IPN_SECRET:
+        sig = request.headers.get("x-nowpayments-sig", "")
+        sorted_body = json.dumps(data, separators=(",", ":"), sort_keys=True)
+        expected = hmac.new(
+            NOWPAYMENTS_IPN_SECRET.encode("utf-8"),
+            sorted_body.encode("utf-8"),
+            hashlib.sha512,
+        ).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return jsonify({"ok": False, "error": "invalid signature"}), 403
+
+    order_id = data.get("order_id", "")
+    payment_status = data.get("payment_status", "")
+    if order_id and payment_status in ("finished", "confirmed"):
+        dep = db_exec("SELECT * FROM deposits WHERE order_id = %s", (order_id,), fetch=True)
+        if dep and dep["status"] != "paid":
+            amount = float(dep["amount_usd"])
+            tg_id = dep["telegram_id"]
+            db_exec("UPDATE deposits SET status = 'paid' WHERE order_id = %s", (order_id,))
+            db_exec(
+                "UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s",
+                (amount, tg_id),
+            )
+            send_msg(
+                tg_id,
+                f"◆ <b>Deposit Confirmed</b>\n\n"
+                f"▸ <b>Amount:</b> +${amount:,.2f}\n"
+                f"▸ <b>Order:</b> <code>{order_id}</code>\n"
+                f"▸ Your PRIVE balance has been credited.",
+                kb_member(),
+            )
+    return jsonify({"ok": True}), 200
+
+
 @app.route("/webhook", methods=["POST"])
 def webhook():
     if WEBHOOK_SECRET and request.headers.get("X-Telegram-Bot-Api-Secret-Token", "") != WEBHOOK_SECRET:
         return jsonify({"ok": False}), 403
     update = request.get_json(silent=True) or {}
+
+    if "callback_query" in update:
+        cb = update["callback_query"]
+        cb_id = cb.get("id")
+        data = cb.get("data", "")
+        chat_id = ((cb.get("message") or {}).get("chat") or {}).get("id")
+        tg_id = (cb.get("from") or {}).get("id")
+        tg_post("answerCallbackQuery", {"callback_query_id": cb_id})
+        if data.startswith("dep:") and chat_id and tg_id:
+            amount = int(data.split(":")[1])
+            res, err = create_nowpayments_invoice(tg_id, amount)
+            if res:
+                send_msg(
+                    chat_id,
+                    f"◆ <b>Deposit Invoice Ready</b>\n\n"
+                    f"▸ <b>Amount:</b> ${amount:.2f} USD\n"
+                    f"▸ <b>Order:</b> <code>{res['order_id']}</code>\n\n"
+                    f"Tap below to pay via USDT, BTC, ETH, SOL &amp; more.",
+                    {
+                        "inline_keyboard": [
+                            [{"text": f"↗ Pay ${amount} Now", "url": res["invoice_url"]}]
+                        ]
+                    },
+                )
+            else:
+                send_msg(chat_id, f"◆ <b>Deposit Error</b>\n\n▸ {err}", kb_member())
+        return jsonify({"ok": True}), 200
+
     msg = update.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     text = (msg.get("text") or "").strip()
@@ -262,11 +392,12 @@ def webhook():
     elif text == "Balance":
         user = get_user(tg_id)
         if user:
+            bal = float(user.get("balance_usd") or 0.0)
             prices_text = get_live_prices()
             send_msg(
                 chat_id,
                 f"◆ <b>Your Balance</b>\n\n"
-                f"<b>$0.00</b>\n"
+                f"<b>${bal:,.2f}</b>\n"
                 f"▸ <code>{user['prive_id']}</code>\n\n"
                 f"◆ <b>Live Market Rates</b>\n"
                 f"{prices_text}",
@@ -287,10 +418,31 @@ def webhook():
             )
         else:
             handle_start(chat_id, tg_id)
-    elif text in ("Deposit", "Withdraw"):
+    elif text == "Deposit":
+        user = get_user(tg_id)
+        if user:
+            send_msg(
+                chat_id,
+                "◆ <b>Deposit Funds</b>\n\nSelect an amount below to generate your live crypto invoice:",
+                {
+                    "inline_keyboard": [
+                        [
+                            {"text": "$10", "callback_data": "dep:10"},
+                            {"text": "$25", "callback_data": "dep:25"},
+                        ],
+                        [
+                            {"text": "$50", "callback_data": "dep:50"},
+                            {"text": "$100", "callback_data": "dep:100"},
+                        ],
+                    ]
+                },
+            )
+        else:
+            handle_start(chat_id, tg_id)
+    elif text == "Withdraw":
         send_msg(
             chat_id,
-            f"◆ <b>{text}</b>\n\n▸ Coming soon — provider integration pending.",
+            "◆ <b>Withdraw</b>\n\n▸ Coming next — payout integration pending.",
             kb_member(),
         )
     else:
