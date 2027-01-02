@@ -14,6 +14,7 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
 NOWPAYMENTS_API_KEY = os.environ.get("NOWPAYMENTS_API_KEY", "").strip()
 NOWPAYMENTS_IPN_SECRET = os.environ.get("NOWPAYMENTS_IPN_SECRET", "").strip()
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "7224721473"))
 BANNER_FILENAME = "banner.png"
 SUPPORT_LINK = "https://t.me/privein"
 
@@ -51,13 +52,18 @@ def get_db():
     return conn
 
 
-def db_exec(query, params=(), fetch=False):
+def db_exec(query, params=(), fetch=False, fetchall=False):
     if not USE_PG:
         query = query.replace("%s", "?")
     conn = get_db()
     cur = conn.cursor()
     cur.execute(query, params)
-    res = cur.fetchone() if fetch else None
+    if fetchall:
+        res = cur.fetchall()
+    elif fetch:
+        res = cur.fetchone()
+    else:
+        res = None
     conn.commit()
     cur.close()
     conn.close()
@@ -192,6 +198,15 @@ def get_spot_price(sym):
         return float(r.json()["data"]["amount"])
     except Exception:
         return None
+
+
+def get_live_prices_dict():
+    out = {}
+    for sym in SWAP_COINS:
+        p = get_spot_price(sym)
+        if p is not None:
+            out[sym] = p
+    return out
 
 
 def get_live_prices():
@@ -397,6 +412,25 @@ def handle_start(chat_id, tg_id):
     send_start_photo(chat_id, caption, kb_member() if user else kb_guest())
 
 
+@app.route("/api/me")
+def api_me():
+    tg_id_str = request.args.get("tg_id", "").strip()
+    prices = get_live_prices_dict()
+    if not tg_id_str.isdigit():
+        return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Guest", "prices": prices})
+    user = get_user(int(tg_id_str))
+    if not user:
+        return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Not Registered", "prices": prices})
+    return jsonify({
+        "ok": True,
+        "prive_id": user["prive_id"],
+        "balance_usd": float(user.get("balance_usd") or 0.0),
+        "status": user.get("status", "active"),
+        "kyc_status": user.get("kyc_status", "Not Started"),
+        "prices": prices,
+    })
+
+
 @app.route("/")
 def mini_app():
     return """
@@ -406,26 +440,59 @@ def mini_app():
       <meta charset="UTF-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1.0" />
       <title>PRIVE Wallet</title>
+      <script src="https://telegram.org/js/telegram-web-app.js"></script>
       <style>
-        body { background:#0b0d10; color:#f4f5f7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; margin:0; padding:24px; }
-        .card { background:#14181f; border:1px solid #242a35; border-radius:16px; padding:20px; margin-bottom:16px; }
-        .title { font-size:20px; font-weight:700; letter-spacing:1px; margin:0 0 6px; }
-        .sub { color:#8b95a5; font-size:13px; margin:0; }
-        .bal { font-size:32px; font-weight:700; margin:16px 0 4px; }
+        body { background:#0b0d10; color:#f4f5f7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; margin:0; padding:18px; }
+        .card { background:#14181f; border:1px solid #242a35; border-radius:16px; padding:18px; margin-bottom:14px; }
+        .row { display:flex; justify-content:space-between; align-items:center; }
+        .title { font-size:18px; font-weight:700; letter-spacing:1px; margin:0; }
+        .sub { color:#8b95a5; font-size:12px; margin:4px 0 0; }
+        .bal { font-size:34px; font-weight:700; margin:16px 0 6px; }
         .badge { display:inline-block; font-size:11px; color:#9aa4b2; border:1px solid #2c3442; border-radius:999px; padding:4px 10px; }
+        .rate-row { display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid #1e242e; font-size:14px; }
+        .rate-row:last-child { border-bottom:none; }
+        .muted { color:#8b95a5; }
       </style>
     </head>
     <body>
       <div class="card">
-        <p class="title">◆ PRIVE</p>
-        <p class="sub">Private Digital Ecosystem</p>
-        <p class="bal">$0.00</p>
-        <span class="badge">Connected · Permanent Addresses + Swap Active</span>
+        <div class="row">
+          <div>
+            <p class="title">◆ PRIVE</p>
+            <p class="sub" id="priveId">Loading account...</p>
+          </div>
+          <span class="badge" id="statusBadge">Live</span>
+        </div>
+        <p class="bal" id="balance">$0.00</p>
+        <p class="sub">Total USD Balance · PostgreSQL Live</p>
       </div>
       <div class="card">
-        <p style="margin:0 0 8px;font-weight:600;">Mini App V1</p>
-        <p class="sub">Use Telegram menu for permanent deposit addresses, free swaps &amp; live rates.</p>
+        <p style="margin:0 0 8px;font-weight:600;font-size:14px;">Live Market Rates</p>
+        <div id="rates"><p class="sub">Fetching live rates...</p></div>
       </div>
+      <script>
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg) { tg.ready(); tg.expand(); }
+        const tgId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "";
+        fetch("/api/me?tg_id=" + tgId)
+          .then(r => r.json())
+          .then(d => {
+            document.getElementById("priveId").innerText = d.prive_id || "Guest";
+            document.getElementById("balance").innerText = "$" + Number(d.balance_usd || 0).toFixed(2);
+            document.getElementById("statusBadge").innerText = d.ok ? "Active" : "Guest";
+            const ratesEl = document.getElementById("rates");
+            ratesEl.innerHTML = "";
+            const p = d.prices || {};
+            Object.keys(p).forEach(k => {
+              const val = Number(p[k]);
+              const fmt = val >= 100 ? val.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : val.toFixed(4);
+              ratesEl.innerHTML += `<div class="rate-row"><span><b>${k}</b></span><span class="muted">$${fmt}</span></div>`;
+            });
+          })
+          .catch(() => {
+            document.getElementById("rates").innerHTML = '<p class="sub">Could not load live rates.</p>';
+          });
+      </script>
     </body>
     </html>
     """, 200
@@ -623,7 +690,32 @@ def webhook():
     if not chat_id or not tg_id:
         return jsonify({"ok": True}), 200
 
-    if text == "/start":
+    if text == "/admin" and tg_id == ADMIN_ID:
+        u_cnt = (db_exec("SELECT COUNT(*) AS c FROM users", fetch=True) or {}).get("c", 0)
+        d_sum = float((db_exec("SELECT COALESCE(SUM(amount_usd),0) AS s FROM deposits WHERE status='paid'", fetch=True) or {}).get("s", 0))
+        s_cnt = (db_exec("SELECT COUNT(*) AS c FROM swaps", fetch=True) or {}).get("c", 0)
+        recent = db_exec("SELECT prive_id, telegram_id, balance_usd FROM users ORDER BY created_at DESC LIMIT 5", fetchall=True) or []
+        u_lines = "\n".join([f"▸ <code>{r['prive_id']}</code> · <code>{r['telegram_id']}</code> · ${float(r['balance_usd'] or 0):,.2f}" for r in recent]) or "▸ No users yet"
+        send_msg(
+            chat_id,
+            f"◆ <b>PRIVE Admin Panel</b>\n\n"
+            f"▸ <b>Total Users:</b> {u_cnt}\n"
+            f"▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n"
+            f"▸ <b>Total Swaps:</b> {s_cnt}\n\n"
+            f"<b>Recent Users:</b>\n{u_lines}\n\n"
+            f"<i>Manual Credit:</i> <code>/credit &lt;tg_id&gt; &lt;amount&gt;</code>",
+            kb_member(),
+        )
+    elif text.startswith("/credit ") and tg_id == ADMIN_ID:
+        parts = text.split()
+        if len(parts) == 3 and parts[1].isdigit():
+            target_id = int(parts[1])
+            amt = float(parts[2])
+            db_exec("UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s", (amt, target_id))
+            send_msg(chat_id, f"◆ <b>Credited</b>\n\n▸ +${amt:,.2f} added to <code>{target_id}</code>", kb_member())
+        else:
+            send_msg(chat_id, "Usage: <code>/credit &lt;tg_id&gt; &lt;amount&gt;</code>", kb_member())
+    elif text == "/start":
         handle_start(chat_id, tg_id)
     elif text == "Create ID":
         user = create_user(tg_id, tg_user.get("username"))
