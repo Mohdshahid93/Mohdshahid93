@@ -129,6 +129,14 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS swap_sessions (
+            telegram_id BIGINT PRIMARY KEY,
+            to_coin TEXT,
+            usd_amount NUMERIC(18, 2),
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
     else:
         db_exec("""
         CREATE TABLE IF NOT EXISTS users (
@@ -174,6 +182,14 @@ def init_db():
             to_amount REAL,
             rate REAL,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS swap_sessions (
+            telegram_id INTEGER PRIMARY KEY,
+            to_coin TEXT,
+            usd_amount REAL,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
         """)
 
@@ -262,6 +278,66 @@ def cn_estimate(from_sym, to_sym, amount):
         return None, data.get("message", "Pair/amount unavailable")
     except Exception as e:
         return None, str(e)
+
+
+def cn_create_exchange(from_sym, to_sym, amount, payout_address):
+    if not CHANGENOW_API_KEY:
+        return None, "CHANGENOW_API_KEY missing"
+    fc, fn = CN_MAP.get(from_sym, (from_sym.lower(), from_sym.lower()))
+    tc, tn = CN_MAP.get(to_sym, (to_sym.lower(), to_sym.lower()))
+    payload = {
+        "fromCurrency": fc,
+        "toCurrency": tc,
+        "fromNetwork": fn,
+        "toNetwork": tn,
+        "fromAmount": str(amount),
+        "address": payout_address.strip(),
+        "flow": "standard",
+    }
+    try:
+        r = requests.post(
+            "https://api.changenow.io/v2/exchange",
+            headers={"x-changenow-api-key": CHANGENOW_API_KEY, "Content-Type": "application/json"},
+            json=payload,
+            timeout=15,
+        )
+        data = r.json()
+        if data.get("id") and data.get("payinAddress"):
+            return data, None
+        return None, data.get("message", "Failed to create real exchange")
+    except Exception as e:
+        return None, str(e)
+
+
+def cn_get_status(exchange_id):
+    if not CHANGENOW_API_KEY:
+        return None, "CHANGENOW_API_KEY missing"
+    try:
+        r = requests.get(
+            "https://api.changenow.io/v2/exchange/by-id",
+            headers={"x-changenow-api-key": CHANGENOW_API_KEY},
+            params={"id": exchange_id},
+            timeout=10,
+        )
+        return r.json(), None
+    except Exception as e:
+        return None, str(e)
+
+
+def set_swap_session(tg_id, to_coin, usd_amount):
+    db_exec("DELETE FROM swap_sessions WHERE telegram_id = %s", (tg_id,))
+    db_exec(
+        "INSERT INTO swap_sessions (telegram_id, to_coin, usd_amount) VALUES (%s, %s, %s)",
+        (tg_id, to_coin, usd_amount),
+    )
+
+
+def get_swap_session(tg_id):
+    return db_exec("SELECT * FROM swap_sessions WHERE telegram_id = %s", (tg_id,), fetch=True)
+
+
+def clear_swap_session(tg_id):
+    db_exec("DELETE FROM swap_sessions WHERE telegram_id = %s", (tg_id,))
 
 
 def get_or_create_permanent_address(tg_id, pay_currency):
@@ -434,10 +510,10 @@ def api_me():
     tg_id_str = request.args.get("tg_id", "").strip()
     prices = get_live_prices_dict()
     if not tg_id_str.isdigit():
-        return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Open inside Telegram", "prices": prices})
+        return jsonify({"ok": False, "balance_usd": 0.0, "usdt_balance": 0.0, "prive_id": "Open inside Telegram", "holdings": {}, "prices": prices})
     user = get_user(int(tg_id_str))
     if not user:
-        return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Not Registered", "prices": prices})
+        return jsonify({"ok": False, "balance_usd": 0.0, "usdt_balance": 0.0, "prive_id": "Not Registered", "holdings": {}, "prices": prices})
     usdt = float(user.get("balance_usd") or 0.0)
     h = get_user_holdings(int(tg_id_str))
     total_usd = usdt + sum(h[sym] * prices.get(sym, 0.0) for sym in SWAP_COINS)
@@ -462,64 +538,98 @@ def mini_app():
       <title>PRIVE Wallet</title>
       <script src="https://telegram.org/js/telegram-web-app.js"></script>
       <style>
-        body { background:#0b0d10; color:#f4f5f7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; margin:0; padding:18px; }
-        .card { background:#14181f; border:1px solid #242a35; border-radius:16px; padding:18px; margin-bottom:14px; }
-        .row { display:flex; justify-content:space-between; align-items:center; }
-        .title { font-size:18px; font-weight:700; letter-spacing:1px; margin:0; }
-        .sub { color:#8b95a5; font-size:12px; margin:4px 0 0; }
-        .bal { font-size:34px; font-weight:700; margin:16px 0 6px; }
-        .badge { display:inline-block; font-size:11px; color:#9aa4b2; border:1px solid #2c3442; border-radius:999px; padding:4px 10px; }
-        .rate-row { display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid #1e242e; font-size:14px; }
-        .rate-row:last-child { border-bottom:none; }
-        .muted { color:#8b95a5; }
+        * { box-sizing:border-box; }
+        body { background:#090b0e; color:#f5f6f8; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; margin:0; padding:16px 16px 32px; }
+        .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; }
+        .brand { font-size:16px; font-weight:700; letter-spacing:2px; }
+        .pill { font-size:11px; color:#d1d5db; background:#141820; border:1px solid #262c38; border-radius:999px; padding:5px 11px; }
+        .hero { background:linear-gradient(145deg,#171b24 0%,#0f1218 100%); border:1px solid #262d3a; border-radius:20px; padding:20px; margin-bottom:14px; }
+        .lbl { color:#8a93a3; font-size:12px; letter-spacing:.4px; margin:0; }
+        .bal { font-size:38px; font-weight:700; margin:10px 0 6px; letter-spacing:-.5px; }
+        .idline { color:#9ca6b7; font-size:12px; margin:0; }
+        .actions { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:18px; }
+        .btn { background:#f5f6f8; color:#090b0e; border:none; border-radius:12px; padding:11px 6px; font-size:13px; font-weight:600; cursor:pointer; text-align:center; }
+        .btn.dark { background:#181d26; color:#f5f6f8; border:1px solid #2a313f; }
+        .card { background:#11151c; border:1px solid #202632; border-radius:18px; padding:16px; margin-bottom:14px; }
+        .ctitle { font-size:13px; font-weight:600; color:#cfd5df; margin:0 0 10px; letter-spacing:.3px; }
+        .item { display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #1b202b; }
+        .item:last-child { border-bottom:none; padding-bottom:2px; }
+        .sym { font-weight:600; font-size:14px; }
+        .sub { color:#7f8899; font-size:11px; margin-top:2px; }
+        .val { text-align:right; font-size:14px; font-weight:600; }
+        .muted { color:#8a93a3; font-size:12px; font-weight:400; margin-top:2px; }
       </style>
     </head>
     <body>
-      <div class="card">
-        <div class="row">
-          <div>
-            <p class="title">◆ PRIVE</p>
-            <p class="sub" id="priveId">Connecting...</p>
-          </div>
-          <span class="badge" id="statusBadge">Live</span>
-        </div>
-        <p class="bal" id="balance">$0.00</p>
-        <p class="sub">Total USD Balance · PostgreSQL Live</p>
+      <div class="top">
+        <div class="brand">◆ PRIVE</div>
+        <div class="pill" id="statusBadge">Connecting</div>
       </div>
+
+      <div class="hero">
+        <p class="lbl">Total Portfolio Value</p>
+        <p class="bal" id="balance">$0.00</p>
+        <p class="idline" id="priveId">ID: Loading...</p>
+        <div class="actions">
+          <button class="btn" onclick="closeTip('Deposit')">Deposit</button>
+          <button class="btn dark" onclick="closeTip('Swap')">Swap</button>
+          <button class="btn dark" onclick="closeTip('Support')">Support</button>
+        </div>
+      </div>
+
       <div class="card">
-        <p style="margin:0 0 8px;font-weight:600;font-size:14px;">Live Market Rates</p>
+        <p class="ctitle">Your Assets</p>
+        <div id="assets"><p class="sub">Loading balances...</p></div>
+      </div>
+
+      <div class="card">
+        <p class="ctitle">Live Market Rates</p>
         <div id="rates"><p class="sub">Fetching live rates...</p></div>
       </div>
+
       <script>
-        (function() {
-          const tg = window.Telegram && window.Telegram.WebApp;
-          if (tg) { tg.ready(); tg.expand(); }
-          const tgId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "";
-          fetch("/api/me?tg_id=" + encodeURIComponent(tgId))
-            .then(r => r.json())
-            .then(d => {
-              document.getElementById("priveId").innerText = d.prive_id || "Guest";
-              document.getElementById("balance").innerText = "$" + Number(d.balance_usd || 0).toFixed(2);
-              document.getElementById("statusBadge").innerText = d.ok ? "Active" : "Guest";
-              const ratesEl = document.getElementById("rates");
-              ratesEl.innerHTML = "";
-              const p = d.prices || {};
-              const keys = Object.keys(p);
-              if (!keys.length) {
-                ratesEl.innerHTML = '<p class="sub">No rates right now.</p>';
-                return;
-              }
-              keys.forEach(k => {
-                const val = Number(p[k]);
-                const fmt = val >= 100 ? val.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : val.toFixed(4);
-                ratesEl.innerHTML += '<div class="rate-row"><span><b>' + k + '</b></span><span class="muted">$' + fmt + '</span></div>';
-              });
-            })
-            .catch(() => {
-              document.getElementById("priveId").innerText = "Connection error";
-              document.getElementById("rates").innerHTML = '<p class="sub">Tap to retry.</p>';
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg) { tg.ready(); tg.expand(); }
+        function closeTip(action) {
+          if (tg) { tg.showAlert("Use '" + action + "' button inside the PRIVE bot chat."); }
+        }
+        const tgId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "";
+        fetch("/api/me?tg_id=" + encodeURIComponent(tgId))
+          .then(r => r.json())
+          .then(d => {
+            document.getElementById("priveId").innerText = "ID: " + (d.prive_id || "Guest");
+            document.getElementById("balance").innerText = "$" + Number(d.balance_usd || 0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+            document.getElementById("statusBadge").innerText = d.ok ? "● Live" : "Guest";
+
+            const p = d.prices || {};
+            const h = d.holdings || {};
+            const assetsEl = document.getElementById("assets");
+            const usdt = Number(d.usdt_balance || 0);
+            let aHtml = '<div class="item"><div><div class="sym">USDT</div><div class="sub">Tether USD</div></div><div class="val">' + usdt.toFixed(2) + '<div class="muted">$' + usdt.toFixed(2) + '</div></div></div>';
+            ["BTC","ETH","SOL","TRX","BNB"].forEach(k => {
+              const qty = Number(h[k] || 0);
+              const usd = qty * Number(p[k] || 0);
+              aHtml += '<div class="item"><div><div class="sym">' + k + '</div><div class="sub">Spot Asset</div></div><div class="val">' + qty.toFixed(k==="TRX"?2:4) + '<div class="muted">$' + usd.toFixed(2) + '</div></div></div>';
             });
-        })();
+            assetsEl.innerHTML = aHtml;
+
+            const ratesEl = document.getElementById("rates");
+            const keys = Object.keys(p);
+            if (!keys.length) {
+              ratesEl.innerHTML = '<p class="sub">No rates right now.</p>';
+              return;
+            }
+            let rHtml = "";
+            keys.forEach(k => {
+              const val = Number(p[k]);
+              const fmt = val >= 100 ? val.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : val.toFixed(4);
+              rHtml += '<div class="item"><div class="sym">' + k + '</div><div class="val">$' + fmt + '</div></div>';
+            });
+            ratesEl.innerHTML = rHtml;
+          })
+          .catch(() => {
+            document.getElementById("statusBadge").innerText = "Offline";
+          });
       </script>
     </body>
     </html>
@@ -585,30 +695,31 @@ def webhook():
                 edit_msg(chat_id, message_id, f"◆ <b>{coin_label} Deposit Address</b>\n\n<b>Permanent Address (Tap to Copy):</b>\n<code>{address}</code>\n\n<blockquote>This is your personal permanent {coin_label} address. Send only <b>{coin_label}</b> on the matching network.</blockquote>", {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]})
             else:
                 edit_msg(chat_id, message_id, f"◆ <b>{coin_label} Unavailable</b>\n\n▸ {err}", {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]})
-        elif data == "sw:back" and chat_id and message_id:
-            edit_msg(chat_id, message_id, "◆ <b>Swap Engine (ChangeNOW Live)</b>\n\nSelect the pair to check live on-chain rate:", kb_swap_coins())
+        elif data == "sw:back" and chat_id and message_id and tg_id:
+            clear_swap_session(tg_id)
+            edit_msg(chat_id, message_id, "◆ <b>Real On-Chain Swap (ChangeNOW)</b>\n\nSelect pair (USDT TRC20 → Crypto):", kb_swap_coins())
         elif data.startswith("sw:") and chat_id and message_id and tg_id:
             sym = data.split(":")[1]
-            user = get_user(tg_id)
-            bal = float((user or {}).get("balance_usd") or 0.0)
-            edit_msg(chat_id, message_id, f"◆ <b>Swap USDT → {sym}</b>\n\n▸ <b>Engine:</b> ChangeNOW Live\n▸ <b>Available USDT:</b> ${bal:,.2f}\n\nSelect USD amount to get real estimate:", {"inline_keyboard": [[{"text": "$10", "callback_data": f"swgo:{sym}:10"}, {"text": "$25", "callback_data": f"swgo:{sym}:25"}], [{"text": "$50", "callback_data": f"swgo:{sym}:50"}, {"text": "$100", "callback_data": f"swgo:{sym}:100"}], [{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+            clear_swap_session(tg_id)
+            edit_msg(chat_id, message_id, f"◆ <b>Real Swap: USDT (TRC20) → {sym}</b>\n\nSelect USDT amount to swap on-chain:", {"inline_keyboard": [[{"text": "$10", "callback_data": f"swgo:{sym}:10"}, {"text": "$25", "callback_data": f"swgo:{sym}:25"}], [{"text": "$50", "callback_data": f"swgo:{sym}:50"}, {"text": "$100", "callback_data": f"swgo:{sym}:100"}], [{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
         elif data.startswith("swgo:") and chat_id and message_id and tg_id:
             _, sym, amt_str = data.split(":")
             usd_amt = float(amt_str)
-            user = get_user(tg_id)
-            bal = float((user or {}).get("balance_usd") or 0.0)
-            to_amt, err = cn_estimate("USDT", sym, usd_amt)
-            if err or not to_amt:
-                edit_msg(chat_id, message_id, f"◆ <b>ChangeNOW Estimate Error</b>\n\n▸ {err or 'Try higher amount'}", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
-            elif bal < usd_amt:
-                edit_msg(chat_id, message_id, f"◆ <b>Live ChangeNOW Quote</b>\n\n▸ <b>Send:</b> ${usd_amt:,.2f} USDT\n▸ <b>Est. Receive:</b> ~{to_amt:.6f} {sym}\n▸ <b>Your USDT:</b> ${bal:,.2f}\n\n<i>Insufficient USDT balance to execute.</i>", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+            est, err = cn_estimate("USDT", sym, usd_amt)
+            if err or not est:
+                edit_msg(chat_id, message_id, f"◆ <b>ChangeNOW Estimate Error</b>\n\n▸ {err or 'Try a higher amount.'}", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
             else:
-                rate = usd_amt / to_amt if to_amt else 0.0
-                swap_id = f"CNW-{secrets.token_hex(4).upper()}"
-                db_exec("UPDATE users SET balance_usd = balance_usd - %s WHERE telegram_id = %s", (usd_amt, tg_id))
-                db_exec("INSERT INTO swaps (swap_id, telegram_id, from_coin, to_coin, usd_amount, to_amount, rate) VALUES (%s, %s, 'USDT', %s, %s, %s, %s)", (swap_id, tg_id, sym, usd_amt, to_amt, rate))
-                edit_msg(chat_id, message_id, f"◆ <b>Swap Executed (ChangeNOW Rate)</b>\n\n▸ Sold: ${usd_amt:,.2f} USDT\n▸ Received: {to_amt:.6f} {sym}\n▸ Swap ID: <code>{swap_id}</code>", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
-                notify_admin(f"◆ <b>ADMIN ALERT · SWAP</b>\n\n▸ <b>User:</b> <code>{user['prive_id']}</code>\n▸ <b>Swapped:</b> ${usd_amt:,.2f} USDT → {to_amt:.6f} {sym}\n▸ <b>Engine:</b> ChangeNOW Live")
+                set_swap_session(tg_id, sym, usd_amt)
+                edit_msg(chat_id, message_id, f"◆ <b>Real Swap Quote</b>\n\n▸ <b>Send:</b> {usd_amt:.2f} USDT (TRC20)\n▸ <b>Est. Receive:</b> ~{est:.6f} {sym}\n\n<blockquote>Reply to this chat with your <b>real {sym} receiving wallet address</b> to generate your ChangeNOW deposit address.</blockquote>", {"inline_keyboard": [[{"text": "✕ Cancel", "callback_data": "sw:back"}]]})
+        elif data.startswith("swst:") and chat_id and message_id:
+            ex_id = data.split(":")[1]
+            st, err = cn_get_status(ex_id)
+            if err or not st:
+                edit_msg(chat_id, message_id, f"◆ <b>Status Unavailable</b>\n\n▸ {err}", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+            else:
+                status = st.get("status", "unknown").upper()
+                payin = st.get("payinAddress", "")
+                edit_msg(chat_id, message_id, f"◆ <b>ChangeNOW Swap Status</b>\n\n▸ <b>Order ID:</b> <code>{ex_id}</code>\n▸ <b>Status:</b> <b>{status}</b>\n▸ <b>Send USDT (TRC20) To:</b>\n<code>{payin}</code>", {"inline_keyboard": [[{"text": "↻ Refresh Status", "callback_data": f"swst:{ex_id}"}], [{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
         return jsonify({"ok": True}), 200
     msg = update.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
@@ -623,7 +734,7 @@ def webhook():
         s_cnt = (db_exec("SELECT COUNT(*) AS c FROM swaps", fetch=True) or {}).get("c", 0)
         recent = db_exec("SELECT prive_id, telegram_id, balance_usd FROM users ORDER BY created_at DESC LIMIT 5", fetchall=True) or []
         u_lines = "\n".join([f"▸ <code>{r['prive_id']}</code> · <code>{r['telegram_id']}</code> · ${float(r['balance_usd'] or 0):,.2f}" for r in recent]) or "▸ No users yet"
-        send_msg(chat_id, f"◆ <b>PRIVE Admin Panel</b>\n\n▸ <b>Total Users:</b> {u_cnt}\n▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n▸ <b>Total Swaps:</b> {s_cnt}\n▸ <b>ChangeNOW API:</b> {'Connected' if CHANGENOW_API_KEY else 'Missing'}\n\n<b>Recent Users:</b>\n{u_lines}\n\n<i>Manual Credit (PRV ID / @username / TG ID):</i>\n<code>/credit PRV-506707E6 100</code>", kb_member())
+        send_msg(chat_id, f"◆ <b>PRIVE Admin Panel</b>\n\n▸ <b>Total Users:</b> {u_cnt}\n▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n▸ <b>Total Swaps:</b> {s_cnt}\n▸ <b>ChangeNOW API:</b> {'Connected' if CHANGENOW_API_KEY else 'Missing'}\n\n<b>Recent Users:</b>\n{u_lines}\n\n<i>Manual Credit:</i> <code>/credit PRV-506707E6 100</code>", kb_member())
     elif text.startswith("/credit ") and tg_id == ADMIN_ID:
         parts = text.split()
         if len(parts) == 3:
@@ -637,47 +748,62 @@ def webhook():
                 new_bal = float((get_user(target["telegram_id"]) or {}).get("balance_usd") or 0.0)
                 send_msg(chat_id, f"◆ <b>Balance Credited</b>\n\n▸ <b>User:</b> <code>{target['prive_id']}</code>\n▸ <b>Added:</b> +${amt:,.2f}\n▸ <b>New USDT:</b> ${new_bal:,.2f}", kb_member())
             else:
-                send_msg(chat_id, "◆ User not found or invalid amount.\nExample: <code>/credit PRV-506707E6 100</code>", kb_member())
-        else:
-            send_msg(chat_id, "Example: <code>/credit PRV-506707E6 100</code>", kb_member())
+                send_msg(chat_id, "◆ User not found or invalid amount.", kb_member())
     elif text == "/start":
+        clear_swap_session(tg_id)
         handle_start(chat_id, tg_id)
-    elif text == "Create ID":
-        user, is_new = create_user(tg_id, tg_user.get("username"))
-        if is_new:
-            uname = f"@{tg_user.get('username')}" if tg_user.get("username") else "No username"
-            notify_admin(f"◆ <b>ADMIN ALERT · NEW USER</b>\n\n▸ <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n▸ <b>TG ID:</b> <code>{tg_id}</code>\n▸ <b>Username:</b> {uname}")
-        send_msg(chat_id, f"◆ <b>PRIVE ID Activated</b>\n\n<blockquote>Welcome to PRIVE. Your private account is ready.</blockquote>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> Active\n▸ <b>KYC:</b> Not Started", kb_member())
-    elif text == "Support":
-        send_msg(chat_id, f"◆ <b>PRIVE Support</b>\n\n▸ Official Help: <a href=\"{SUPPORT_LINK}\">@privein</a>  ↗", kb_guest() if not get_user(tg_id) else kb_member())
-    elif text == "Balance":
-        user = get_user(tg_id)
-        if user:
-            send_msg(chat_id, format_wallet_card(user), kb_wallet_inline())
-        else:
-            handle_start(chat_id, tg_id)
-    elif text == "Account":
-        user = get_user(tg_id)
-        if user:
-            send_msg(chat_id, f"◆ <b>My Account</b>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> {user['status'].title()}\n▸ <b>KYC:</b> {user['kyc_status']}", kb_member())
-        else:
-            handle_start(chat_id, tg_id)
-    elif text == "Deposit":
-        user = get_user(tg_id)
-        if user:
-            send_msg(chat_id, "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:", kb_deposit_networks())
-        else:
-            handle_start(chat_id, tg_id)
-    elif text == "Swap":
-        user = get_user(tg_id)
-        if user:
-            send_msg(chat_id, "◆ <b>Swap Engine (ChangeNOW Live)</b>\n\nSelect the pair to check live on-chain rate:", kb_swap_coins())
-        else:
-            handle_start(chat_id, tg_id)
-    elif text == "Withdraw":
-        send_msg(chat_id, "◆ <b>Withdraw</b>\n\n▸ Coming next — payout integration pending.", kb_member())
+    elif text in ("Create ID", "Support", "Balance", "Account", "Deposit", "Swap", "Withdraw"):
+        clear_swap_session(tg_id)
+        if text == "Create ID":
+            user, is_new = create_user(tg_id, tg_user.get("username"))
+            if is_new:
+                uname = f"@{tg_user.get('username')}" if tg_user.get("username") else "No username"
+                notify_admin(f"◆ <b>ADMIN ALERT · NEW USER</b>\n\n▸ <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n▸ <b>TG ID:</b> <code>{tg_id}</code>\n▸ <b>Username:</b> {uname}")
+            send_msg(chat_id, f"◆ <b>PRIVE ID Activated</b>\n\n<blockquote>Welcome to PRIVE. Your private account is ready.</blockquote>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> Active\n▸ <b>KYC:</b> Not Started", kb_member())
+        elif text == "Support":
+            send_msg(chat_id, f"◆ <b>PRIVE Support</b>\n\n▸ Official Help: <a href=\"{SUPPORT_LINK}\">@privein</a>  ↗", kb_guest() if not get_user(tg_id) else kb_member())
+        elif text == "Balance":
+            user = get_user(tg_id)
+            send_msg(chat_id, format_wallet_card(user), kb_wallet_inline()) if user else handle_start(chat_id, tg_id)
+        elif text == "Account":
+            user = get_user(tg_id)
+            send_msg(chat_id, f"◆ <b>My Account</b>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> {user['status'].title()}\n▸ <b>KYC:</b> {user['kyc_status']}", kb_member()) if user else handle_start(chat_id, tg_id)
+        elif text == "Deposit":
+            user = get_user(tg_id)
+            send_msg(chat_id, "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:", kb_deposit_networks()) if user else handle_start(chat_id, tg_id)
+        elif text == "Swap":
+            user = get_user(tg_id)
+            send_msg(chat_id, "◆ <b>Real On-Chain Swap (ChangeNOW)</b>\n\nSelect pair (USDT TRC20 → Crypto):", kb_swap_coins()) if user else handle_start(chat_id, tg_id)
+        elif text == "Withdraw":
+            send_msg(chat_id, "◆ <b>Withdraw</b>\n\n▸ Coming next — payout integration pending.", kb_member())
     else:
-        handle_start(chat_id, tg_id)
+        sess = get_swap_session(tg_id)
+        if sess and len(text) >= 18 and " " not in text:
+            to_coin = sess["to_coin"]
+            usd_amt = float(sess["usd_amount"])
+            clear_swap_session(tg_id)
+            ex, err = cn_create_exchange("USDT", to_coin, usd_amt, text)
+            if err or not ex:
+                send_msg(chat_id, f"◆ <b>Swap Creation Failed</b>\n\n▸ {err}", kb_member())
+            else:
+                ex_id = ex["id"]
+                payin = ex["payinAddress"]
+                to_amt = ex.get("toAmount", "0")
+                send_msg(
+                    chat_id,
+                    f"◆ <b>Real ChangeNOW Order Created</b>\n\n"
+                    f"▸ <b>Order ID:</b> <code>{ex_id}</code>\n"
+                    f"▸ <b>Send Exactly:</b> {usd_amt:.2f} USDT (TRC20)\n"
+                    f"▸ <b>To Address (Tap to Copy):</b>\n<code>{payin}</code>\n\n"
+                    f"▸ <b>Est. Receive:</b> ~{to_amt} {to_coin}\n"
+                    f"▸ <b>Your Payout:</b> <code>{text}</code>\n\n"
+                    f"<blockquote>Send real USDT (TRC20) above. Once confirmed on-chain, ChangeNOW automatically sends {to_coin} to your wallet.</blockquote>",
+                    {"inline_keyboard": [[{"text": "↻ Check Swap Status", "callback_data": f"swst:{ex_id}"}]]},
+                )
+                u = get_user(tg_id) or {}
+                notify_admin(f"◆ <b>ADMIN ALERT · REAL SWAP ORDER</b>\n\n▸ <b>User:</b> <code>{u.get('prive_id', tg_id)}</code>\n▸ <b>Order ID:</b> <code>{ex_id}</code>\n▸ <b>Pair:</b> {usd_amt:.2f} USDT → {to_coin}")
+        else:
+            handle_start(chat_id, tg_id)
     return jsonify({"ok": True}), 200
 
 
