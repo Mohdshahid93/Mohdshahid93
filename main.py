@@ -87,28 +87,34 @@ def create_user(tg_id, username):
 
 
 def get_live_prices():
-    symbols = {
-        "BTC": "BTCUSDT",
-        "ETH": "ETHUSDT",
-        "SOL": "SOLUSDT",
-        "TRX": "TRXUSDT",
-        "BNB": "BNBUSDT",
+    ids = {
+        "BTC": "bitcoin",
+        "ETH": "ethereum",
+        "SOL": "solana",
+        "TRX": "tron",
+        "BNB": "binancecoin",
     }
-    lines = []
-    for name, pair in symbols.items():
-        try:
-            r = requests.get(
-                f"https://api.binance.com/api/v3/ticker/price?symbol={pair}",
-                timeout=5,
-            )
-            price = float(r.json().get("price", 0))
+    try:
+        r = requests.get(
+            "https://api.coingecko.com/api/v3/simple/price",
+            params={"ids": ",".join(ids.values()), "vs_currencies": "usd"},
+            timeout=8,
+        )
+        data = r.json()
+        lines = []
+        for name, cid in ids.items():
+            price = float((data.get(cid) or {}).get("usd", 0))
             if price >= 100:
                 lines.append(f"▸ <b>{name}:</b> ${price:,.2f}")
-            else:
+            elif price > 0:
                 lines.append(f"▸ <b>{name}:</b> ${price:,.4f}")
-        except Exception:
-            lines.append(f"▸ <b>{name}:</b> N/A")
-    return "\n".join(lines)
+            else:
+                lines.append(f"▸ <b>{name}:</b> N/A")
+        return "\n".join(lines)
+    except Exception:
+        return "▸ Live rates temporarily unavailable"
+
+
 def kb_guest():
     return {
         "keyboard": [[{"text": "Create ID"}, {"text": "Support"}]],
@@ -126,8 +132,6 @@ def kb_member():
         "resize_keyboard": True,
         "is_persistent": True,
     }
-
-
 def tg_post(method, payload):
     if not BOT_TOKEN:
         return {}
@@ -190,6 +194,40 @@ def handle_start(chat_id, tg_id):
         "<a href=\"https://t.me/prive_network\">Channel</a>  ↗"
     )
     send_start_photo(chat_id, caption, kb_member() if user else kb_guest())
+
+
+@app.route("/")
+def mini_app():
+    return """
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="UTF-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <title>PRIVE Wallet</title>
+      <style>
+        body { background:#0b0d10; color:#f4f5f7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; margin:0; padding:24px; }
+        .card { background:#14181f; border:1px solid #242a35; border-radius:16px; padding:20px; margin-bottom:16px; }
+        .title { font-size:20px; font-weight:700; letter-spacing:1px; margin:0 0 6px; }
+        .sub { color:#8b95a5; font-size:13px; margin:0; }
+        .bal { font-size:32px; font-weight:700; margin:16px 0 4px; }
+        .badge { display:inline-block; font-size:11px; color:#9aa4b2; border:1px solid #2c3442; border-radius:999px; padding:4px 10px; }
+      </style>
+    </head>
+    <body>
+      <div class="card">
+        <p class="title">◆ PRIVE</p>
+        <p class="sub">Private Digital Ecosystem</p>
+        <p class="bal">$0.00</p>
+        <span class="badge">Connected · PostgreSQL Active</span>
+      </div>
+      <div class="card">
+        <p style="margin:0 0 8px;font-weight:600;">Mini App V1</p>
+        <p class="sub">Assets, deposits &amp; withdrawals integration coming next.</p>
+      </div>
+    </body>
+    </html>
+    """, 200
 
 
 @app.route("/health")
