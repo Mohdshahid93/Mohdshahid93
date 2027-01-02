@@ -87,32 +87,24 @@ def create_user(tg_id, username):
 
 
 def get_live_prices():
-    ids = {
-        "BTC": "bitcoin",
-        "ETH": "ethereum",
-        "SOL": "solana",
-        "TRX": "tron",
-        "BNB": "binancecoin",
-    }
-    try:
-        r = requests.get(
-            "https://api.coingecko.com/api/v3/simple/price",
-            params={"ids": ",".join(ids.values()), "vs_currencies": "usd"},
-            timeout=8,
-        )
-        data = r.json()
-        lines = []
-        for name, cid in ids.items():
-            price = float((data.get(cid) or {}).get("usd", 0))
+    symbols = ["BTC", "ETH", "SOL", "TRX", "BNB"]
+    lines = []
+    headers = {"User-Agent": "Mozilla/5.0"}
+    for sym in symbols:
+        try:
+            r = requests.get(
+                f"https://api.coinbase.com/v2/prices/{sym}-USD/spot",
+                headers=headers,
+                timeout=6,
+            )
+            price = float(r.json()["data"]["amount"])
             if price >= 100:
-                lines.append(f"▸ <b>{name}:</b> ${price:,.2f}")
-            elif price > 0:
-                lines.append(f"▸ <b>{name}:</b> ${price:,.4f}")
+                lines.append(f"▸ <b>{sym}:</b> ${price:,.2f}")
             else:
-                lines.append(f"▸ <b>{name}:</b> N/A")
-        return "\n".join(lines)
-    except Exception:
-        return "▸ Live rates temporarily unavailable"
+                lines.append(f"▸ <b>{sym}:</b> ${price:,.4f}")
+        except Exception:
+            lines.append(f"▸ <b>{sym}:</b> N/A")
+    return "\n".join(lines)
 
 
 def kb_guest():
