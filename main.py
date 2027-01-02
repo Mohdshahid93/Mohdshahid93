@@ -14,6 +14,7 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
 NOWPAYMENTS_API_KEY = os.environ.get("NOWPAYMENTS_API_KEY", "").strip()
 NOWPAYMENTS_IPN_SECRET = os.environ.get("NOWPAYMENTS_IPN_SECRET", "").strip()
+CHANGENOW_API_KEY = os.environ.get("CHANGENOW_API_KEY", "").strip()
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "7224721473"))
 BANNER_FILENAME = "banner.png"
 SUPPORT_LINK = "https://t.me/privein"
@@ -34,6 +35,15 @@ COINS = {
 }
 
 SWAP_COINS = ["BTC", "ETH", "SOL", "TRX", "BNB"]
+
+CN_MAP = {
+    "USDT": ("usdt", "trx"),
+    "BTC": ("btc", "btc"),
+    "ETH": ("eth", "eth"),
+    "SOL": ("sol", "sol"),
+    "TRX": ("trx", "trx"),
+    "BNB": ("bnb", "bsc"),
+}
 
 USE_PG = bool(DATABASE_URL)
 if USE_PG:
@@ -227,6 +237,33 @@ def get_live_prices_dict():
     return out
 
 
+def cn_estimate(from_sym, to_sym, amount):
+    if not CHANGENOW_API_KEY:
+        return None, "CHANGENOW_API_KEY missing"
+    fc, fn = CN_MAP.get(from_sym, (from_sym.lower(), from_sym.lower()))
+    tc, tn = CN_MAP.get(to_sym, (to_sym.lower(), to_sym.lower()))
+    try:
+        r = requests.get(
+            "https://api.changenow.io/v2/exchange/estimated-amount",
+            headers={"x-changenow-api-key": CHANGENOW_API_KEY},
+            params={
+                "fromCurrency": fc,
+                "toCurrency": tc,
+                "fromNetwork": fn,
+                "toNetwork": tn,
+                "fromAmount": str(amount),
+                "flow": "standard",
+            },
+            timeout=10,
+        )
+        data = r.json()
+        if "toAmount" in data:
+            return float(data["toAmount"]), None
+        return None, data.get("message", "Pair/amount unavailable")
+    except Exception as e:
+        return None, str(e)
+
+
 def get_or_create_permanent_address(tg_id, pay_currency):
     saved = db_exec(
         "SELECT * FROM user_addresses WHERE telegram_id = %s AND pay_currency = %s",
@@ -362,12 +399,14 @@ def send_start_photo(chat_id, caption, reply_markup):
 
 
 def format_wallet_card(user):
-    bal = float(user.get("balance_usd") or 0.0)
+    usdt = float(user.get("balance_usd") or 0.0)
     h = get_user_holdings(user["telegram_id"])
+    prices = get_live_prices_dict()
+    total_usd = usdt + sum(h[sym] * prices.get(sym, 0.0) for sym in SWAP_COINS)
     return (
         f"◆ <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n"
-        f"<b>Available Balance:</b> ${bal:,.2f}\n\n"
-        f"▸ <b>USDT:</b> {bal:,.2f}\n"
+        f"<b>Available Balance:</b> ${total_usd:,.2f}\n\n"
+        f"▸ <b>USDT:</b> {usdt:,.2f}\n"
         f"▸ <b>BTC:</b> {h['BTC']:.6f}\n"
         f"▸ <b>ETH:</b> {h['ETH']:.6f}\n"
         f"▸ <b>SOL:</b> {h['SOL']:.4f}\n"
@@ -399,11 +438,15 @@ def api_me():
     user = get_user(int(tg_id_str))
     if not user:
         return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Not Registered", "prices": prices})
+    usdt = float(user.get("balance_usd") or 0.0)
+    h = get_user_holdings(int(tg_id_str))
+    total_usd = usdt + sum(h[sym] * prices.get(sym, 0.0) for sym in SWAP_COINS)
     return jsonify({
         "ok": True,
         "prive_id": user["prive_id"],
-        "balance_usd": float(user.get("balance_usd") or 0.0),
-        "holdings": get_user_holdings(int(tg_id_str)),
+        "balance_usd": total_usd,
+        "usdt_balance": usdt,
+        "holdings": h,
         "prices": prices,
     })
 
@@ -485,7 +528,7 @@ def mini_app():
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "db": "postgres" if USE_PG else "sqlite"}), 200
+    return jsonify({"status": "ok", "db": "postgres" if USE_PG else "sqlite", "changenow": bool(CHANGENOW_API_KEY)}), 200
 
 
 @app.route("/nowpayments/ipn", methods=["POST"])
@@ -543,33 +586,29 @@ def webhook():
             else:
                 edit_msg(chat_id, message_id, f"◆ <b>{coin_label} Unavailable</b>\n\n▸ {err}", {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]})
         elif data == "sw:back" and chat_id and message_id:
-            edit_msg(chat_id, message_id, "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:", kb_swap_coins())
+            edit_msg(chat_id, message_id, "◆ <b>Swap Engine (ChangeNOW Live)</b>\n\nSelect the pair to check live on-chain rate:", kb_swap_coins())
         elif data.startswith("sw:") and chat_id and message_id and tg_id:
             sym = data.split(":")[1]
-            price = get_spot_price(sym)
-            if not price:
-                edit_msg(chat_id, message_id, f"◆ <b>Swap {sym}</b>\n\n▸ Live rate unavailable right now.", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
-            else:
-                user = get_user(tg_id)
-                bal = float((user or {}).get("balance_usd") or 0.0)
-                edit_msg(chat_id, message_id, f"◆ <b>Swap USDT → {sym}</b>\n\n▸ <b>Live Rate:</b> 1 {sym} = ${price:,.4f}\n▸ <b>Available Balance:</b> ${bal:,.2f}\n\nSelect USD amount to convert:", {"inline_keyboard": [[{"text": "$5", "callback_data": f"swgo:{sym}:5"}, {"text": "$10", "callback_data": f"swgo:{sym}:10"}], [{"text": "$25", "callback_data": f"swgo:{sym}:25"}, {"text": "$50", "callback_data": f"swgo:{sym}:50"}], [{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+            user = get_user(tg_id)
+            bal = float((user or {}).get("balance_usd") or 0.0)
+            edit_msg(chat_id, message_id, f"◆ <b>Swap USDT → {sym}</b>\n\n▸ <b>Engine:</b> ChangeNOW Live\n▸ <b>Available USDT:</b> ${bal:,.2f}\n\nSelect USD amount to get real estimate:", {"inline_keyboard": [[{"text": "$10", "callback_data": f"swgo:{sym}:10"}, {"text": "$25", "callback_data": f"swgo:{sym}:25"}], [{"text": "$50", "callback_data": f"swgo:{sym}:50"}, {"text": "$100", "callback_data": f"swgo:{sym}:100"}], [{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
         elif data.startswith("swgo:") and chat_id and message_id and tg_id:
             _, sym, amt_str = data.split(":")
             usd_amt = float(amt_str)
             user = get_user(tg_id)
             bal = float((user or {}).get("balance_usd") or 0.0)
-            price = get_spot_price(sym)
-            if not price:
-                edit_msg(chat_id, message_id, "◆ <b>Swap Error</b>\n\n▸ Rate error.", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+            to_amt, err = cn_estimate("USDT", sym, usd_amt)
+            if err or not to_amt:
+                edit_msg(chat_id, message_id, f"◆ <b>ChangeNOW Estimate Error</b>\n\n▸ {err or 'Try higher amount'}", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
             elif bal < usd_amt:
-                edit_msg(chat_id, message_id, f"◆ <b>Insufficient Balance</b>\n\n▸ Required: ${usd_amt:,.2f}\n▸ Available: ${bal:,.2f}", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+                edit_msg(chat_id, message_id, f"◆ <b>Live ChangeNOW Quote</b>\n\n▸ <b>Send:</b> ${usd_amt:,.2f} USDT\n▸ <b>Est. Receive:</b> ~{to_amt:.6f} {sym}\n▸ <b>Your USDT:</b> ${bal:,.2f}\n\n<i>Insufficient USDT balance to execute.</i>", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
             else:
-                to_amt = usd_amt / price
-                swap_id = f"SWP-{secrets.token_hex(4).upper()}"
+                rate = usd_amt / to_amt if to_amt else 0.0
+                swap_id = f"CNW-{secrets.token_hex(4).upper()}"
                 db_exec("UPDATE users SET balance_usd = balance_usd - %s WHERE telegram_id = %s", (usd_amt, tg_id))
-                db_exec("INSERT INTO swaps (swap_id, telegram_id, from_coin, to_coin, usd_amount, to_amount, rate) VALUES (%s, %s, 'USDT', %s, %s, %s, %s)", (swap_id, tg_id, sym, usd_amt, to_amt, price))
-                edit_msg(chat_id, message_id, f"◆ <b>Swap Executed</b>\n\n▸ Sold: ${usd_amt:,.2f} USDT\n▸ Received: {to_amt:.6f} {sym}\n▸ Swap ID: <code>{swap_id}</code>", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
-                notify_admin(f"◆ <b>ADMIN ALERT · SWAP</b>\n\n▸ <b>User:</b> <code>{user['prive_id']}</code>\n▸ <b>Swapped:</b> ${usd_amt:,.2f} USDT → {to_amt:.6f} {sym}")
+                db_exec("INSERT INTO swaps (swap_id, telegram_id, from_coin, to_coin, usd_amount, to_amount, rate) VALUES (%s, %s, 'USDT', %s, %s, %s, %s)", (swap_id, tg_id, sym, usd_amt, to_amt, rate))
+                edit_msg(chat_id, message_id, f"◆ <b>Swap Executed (ChangeNOW Rate)</b>\n\n▸ Sold: ${usd_amt:,.2f} USDT\n▸ Received: {to_amt:.6f} {sym}\n▸ Swap ID: <code>{swap_id}</code>", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+                notify_admin(f"◆ <b>ADMIN ALERT · SWAP</b>\n\n▸ <b>User:</b> <code>{user['prive_id']}</code>\n▸ <b>Swapped:</b> ${usd_amt:,.2f} USDT → {to_amt:.6f} {sym}\n▸ <b>Engine:</b> ChangeNOW Live")
         return jsonify({"ok": True}), 200
     msg = update.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
@@ -584,7 +623,7 @@ def webhook():
         s_cnt = (db_exec("SELECT COUNT(*) AS c FROM swaps", fetch=True) or {}).get("c", 0)
         recent = db_exec("SELECT prive_id, telegram_id, balance_usd FROM users ORDER BY created_at DESC LIMIT 5", fetchall=True) or []
         u_lines = "\n".join([f"▸ <code>{r['prive_id']}</code> · <code>{r['telegram_id']}</code> · ${float(r['balance_usd'] or 0):,.2f}" for r in recent]) or "▸ No users yet"
-        send_msg(chat_id, f"◆ <b>PRIVE Admin Panel</b>\n\n▸ <b>Total Users:</b> {u_cnt}\n▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n▸ <b>Total Swaps:</b> {s_cnt}\n\n<b>Recent Users:</b>\n{u_lines}\n\n<i>Manual Credit (PRV ID / @username / TG ID):</i>\n<code>/credit PRV-506707E6 100</code>", kb_member())
+        send_msg(chat_id, f"◆ <b>PRIVE Admin Panel</b>\n\n▸ <b>Total Users:</b> {u_cnt}\n▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n▸ <b>Total Swaps:</b> {s_cnt}\n▸ <b>ChangeNOW API:</b> {'Connected' if CHANGENOW_API_KEY else 'Missing'}\n\n<b>Recent Users:</b>\n{u_lines}\n\n<i>Manual Credit (PRV ID / @username / TG ID):</i>\n<code>/credit PRV-506707E6 100</code>", kb_member())
     elif text.startswith("/credit ") and tg_id == ADMIN_ID:
         parts = text.split()
         if len(parts) == 3:
@@ -596,7 +635,7 @@ def webhook():
             if target and amt is not None:
                 db_exec("UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s", (amt, target["telegram_id"]))
                 new_bal = float((get_user(target["telegram_id"]) or {}).get("balance_usd") or 0.0)
-                send_msg(chat_id, f"◆ <b>Balance Credited</b>\n\n▸ <b>User:</b> <code>{target['prive_id']}</code>\n▸ <b>Added:</b> +${amt:,.2f}\n▸ <b>New Balance:</b> ${new_bal:,.2f}", kb_member())
+                send_msg(chat_id, f"◆ <b>Balance Credited</b>\n\n▸ <b>User:</b> <code>{target['prive_id']}</code>\n▸ <b>Added:</b> +${amt:,.2f}\n▸ <b>New USDT:</b> ${new_bal:,.2f}", kb_member())
             else:
                 send_msg(chat_id, "◆ User not found or invalid amount.\nExample: <code>/credit PRV-506707E6 100</code>", kb_member())
         else:
@@ -632,7 +671,7 @@ def webhook():
     elif text == "Swap":
         user = get_user(tg_id)
         if user:
-            send_msg(chat_id, "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:", kb_swap_coins())
+            send_msg(chat_id, "◆ <b>Swap Engine (ChangeNOW Live)</b>\n\nSelect the pair to check live on-chain rate:", kb_swap_coins())
         else:
             handle_start(chat_id, tg_id)
     elif text == "Withdraw":
