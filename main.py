@@ -175,16 +175,37 @@ def get_user(tg_id):
     return db_exec("SELECT * FROM users WHERE telegram_id = %s", (tg_id,), fetch=True)
 
 
+def find_user_any(identifier):
+    s = identifier.strip().lstrip("@")
+    if s.isdigit():
+        return db_exec("SELECT * FROM users WHERE telegram_id = %s", (int(s),), fetch=True)
+    if s.upper().startswith("PRV-"):
+        return db_exec("SELECT * FROM users WHERE UPPER(prive_id) = %s", (s.upper(),), fetch=True)
+    return db_exec("SELECT * FROM users WHERE LOWER(username) = %s", (s.lower(),), fetch=True)
+
+
 def create_user(tg_id, username):
     existing = get_user(tg_id)
     if existing:
-        return existing
+        return existing, False
     prive_id = f"PRV-{secrets.token_hex(4).upper()}"
     db_exec(
         "INSERT INTO users (telegram_id, username, prive_id) VALUES (%s, %s, %s)",
         (tg_id, username or "", prive_id),
     )
-    return get_user(tg_id)
+    return get_user(tg_id), True
+
+
+def get_user_holdings(tg_id):
+    rows = db_exec(
+        "SELECT to_coin, COALESCE(SUM(to_amount), 0) AS qty FROM swaps WHERE telegram_id = %s GROUP BY to_coin",
+        (tg_id,),
+        fetchall=True,
+    ) or []
+    out = {sym: 0.0 for sym in SWAP_COINS}
+    for r in rows:
+        out[r["to_coin"]] = float(r["qty"] or 0.0)
+    return out
 
 
 def get_spot_price(sym):
@@ -207,19 +228,6 @@ def get_live_prices_dict():
         if p is not None:
             out[sym] = p
     return out
-
-
-def get_live_prices():
-    lines = []
-    for sym in SWAP_COINS:
-        price = get_spot_price(sym)
-        if price is None:
-            lines.append(f"▸ <b>{sym}:</b> N/A")
-        elif price >= 100:
-            lines.append(f"▸ <b>{sym}:</b> ${price:,.2f}")
-        else:
-            lines.append(f"▸ <b>{sym}:</b> ${price:,.4f}")
-    return "\n".join(lines)
 
 
 def get_or_create_permanent_address(tg_id, pay_currency):
@@ -285,6 +293,20 @@ def kb_member():
         ],
         "resize_keyboard": True,
         "is_persistent": True,
+    }
+
+
+def kb_wallet_inline():
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "Withdraw", "callback_data": "wl:withdraw"},
+                {"text": "Deposit", "callback_data": "dep:back"},
+            ],
+            [
+                {"text": "↗ Check All on Mini App", "web_app": {"url": APP_URL}},
+            ],
+        ]
     }
 
 
@@ -361,6 +383,11 @@ def send_msg(chat_id, text, reply_markup=None):
     return tg_post("sendMessage", p)
 
 
+def notify_admin(text):
+    if ADMIN_ID:
+        send_msg(ADMIN_ID, text)
+
+
 def edit_msg(chat_id, message_id, text, reply_markup=None):
     p = {
         "chat_id": chat_id,
@@ -397,6 +424,22 @@ def send_start_photo(chat_id, caption, reply_markup):
     send_msg(chat_id, caption, reply_markup)
 
 
+def format_wallet_card(user):
+    bal = float(user.get("balance_usd") or 0.0)
+    h = get_user_holdings(user["telegram_id"])
+    return (
+        f"◆ <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n"
+        f"<b>Available Balance:</b> ${bal:,.2f}\n\n"
+        f"▸ <b>USDT:</b> {bal:,.2f}\n"
+        f"▸ <b>BTC:</b> {h['BTC']:.6f}\n"
+        f"▸ <b>ETH:</b> {h['ETH']:.6f}\n"
+        f"▸ <b>SOL:</b> {h['SOL']:.4f}\n"
+        f"▸ <b>TRX:</b> {h['TRX']:.2f}\n"
+        f"▸ <b>BNB:</b> {h['BNB']:.4f}\n\n"
+        f"<i>Tap below to deposit, withdraw, or open Mini App.</i>"
+    )
+
+
 def handle_start(chat_id, tg_id):
     user = get_user(tg_id)
     caption = (
@@ -417,7 +460,7 @@ def api_me():
     tg_id_str = request.args.get("tg_id", "").strip()
     prices = get_live_prices_dict()
     if not tg_id_str.isdigit():
-        return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Guest", "prices": prices})
+        return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Open inside Telegram", "prices": prices})
     user = get_user(int(tg_id_str))
     if not user:
         return jsonify({"ok": False, "balance_usd": 0.0, "prive_id": "Not Registered", "prices": prices})
@@ -425,8 +468,7 @@ def api_me():
         "ok": True,
         "prive_id": user["prive_id"],
         "balance_usd": float(user.get("balance_usd") or 0.0),
-        "status": user.get("status", "active"),
-        "kyc_status": user.get("kyc_status", "Not Started"),
+        "holdings": get_user_holdings(int(tg_id_str)),
         "prices": prices,
     })
 
@@ -459,7 +501,7 @@ def mini_app():
         <div class="row">
           <div>
             <p class="title">◆ PRIVE</p>
-            <p class="sub" id="priveId">Loading account...</p>
+            <p class="sub" id="priveId">Connecting...</p>
           </div>
           <span class="badge" id="statusBadge">Live</span>
         </div>
@@ -471,27 +513,35 @@ def mini_app():
         <div id="rates"><p class="sub">Fetching live rates...</p></div>
       </div>
       <script>
-        const tg = window.Telegram && window.Telegram.WebApp;
-        if (tg) { tg.ready(); tg.expand(); }
-        const tgId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "";
-        fetch("/api/me?tg_id=" + tgId)
-          .then(r => r.json())
-          .then(d => {
-            document.getElementById("priveId").innerText = d.prive_id || "Guest";
-            document.getElementById("balance").innerText = "$" + Number(d.balance_usd || 0).toFixed(2);
-            document.getElementById("statusBadge").innerText = d.ok ? "Active" : "Guest";
-            const ratesEl = document.getElementById("rates");
-            ratesEl.innerHTML = "";
-            const p = d.prices || {};
-            Object.keys(p).forEach(k => {
-              const val = Number(p[k]);
-              const fmt = val >= 100 ? val.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : val.toFixed(4);
-              ratesEl.innerHTML += `<div class="rate-row"><span><b>${k}</b></span><span class="muted">$${fmt}</span></div>`;
+        (function() {
+          const tg = window.Telegram && window.Telegram.WebApp;
+          if (tg) { tg.ready(); tg.expand(); }
+          const tgId = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id) || "";
+          fetch("/api/me?tg_id=" + encodeURIComponent(tgId))
+            .then(r => r.json())
+            .then(d => {
+              document.getElementById("priveId").innerText = d.prive_id || "Guest";
+              document.getElementById("balance").innerText = "$" + Number(d.balance_usd || 0).toFixed(2);
+              document.getElementById("statusBadge").innerText = d.ok ? "Active" : "Guest";
+              const ratesEl = document.getElementById("rates");
+              ratesEl.innerHTML = "";
+              const p = d.prices || {};
+              const keys = Object.keys(p);
+              if (!keys.length) {
+                ratesEl.innerHTML = '<p class="sub">No rates right now.</p>';
+                return;
+              }
+              keys.forEach(k => {
+                const val = Number(p[k]);
+                const fmt = val >= 100 ? val.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}) : val.toFixed(4);
+                ratesEl.innerHTML += '<div class="rate-row"><span><b>' + k + '</b></span><span class="muted">$' + fmt + '</span></div>';
+              });
+            })
+            .catch(() => {
+              document.getElementById("priveId").innerText = "Connection error";
+              document.getElementById("rates").innerHTML = '<p class="sub">Tap to retry.</p>';
             });
-          })
-          .catch(() => {
-            document.getElementById("rates").innerHTML = '<p class="sub">Could not load live rates.</p>';
-          });
+        })();
       </script>
     </body>
     </html>
@@ -521,6 +571,7 @@ def nowpayments_ipn():
     payment_id = str(data.get("payment_id", order_id))
     payment_status = data.get("payment_status", "")
     amount_usd = float(data.get("price_amount") or data.get("actually_paid") or 0)
+    pay_curr = str(data.get("pay_currency", "")).upper()
 
     if payment_status in ("finished", "confirmed") and order_id.startswith("PRV-"):
         parts = order_id.split("-")
@@ -531,19 +582,26 @@ def nowpayments_ipn():
                 db_exec(
                     "INSERT INTO deposits (order_id, telegram_id, amount_usd, status, pay_currency) "
                     "VALUES (%s, %s, %s, 'paid', %s)",
-                    (payment_id, tg_id, amount_usd, data.get("pay_currency", "")),
+                    (payment_id, tg_id, amount_usd, pay_curr),
                 )
                 db_exec(
                     "UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s",
                     (amount_usd, tg_id),
                 )
+                u = get_user(tg_id) or {}
                 send_msg(
                     tg_id,
                     f"◆ <b>Deposit Confirmed</b>\n\n"
                     f"▸ <b>Amount:</b> +${amount_usd:,.2f}\n"
-                    f"▸ <b>Payment ID:</b> <code>{payment_id}</code>\n"
-                    f"▸ Your PRIVE balance has been credited.",
+                    f"▸ <b>Asset:</b> {pay_curr}\n"
+                    f"▸ <b>Payment ID:</b> <code>{payment_id}</code>",
                     kb_member(),
+                )
+                notify_admin(
+                    f"◆ <b>ADMIN ALERT · DEPOSIT</b>\n\n"
+                    f"▸ <b>User:</b> <code>{u.get('prive_id', tg_id)}</code> (<code>{tg_id}</code>)\n"
+                    f"▸ <b>Amount:</b> +${amount_usd:,.2f} ({pay_curr})\n"
+                    f"▸ <b>Payment ID:</b> <code>{payment_id}</code>"
                 )
     return jsonify({"ok": True}), 200
 
@@ -564,7 +622,14 @@ def webhook():
         tg_id = (cb.get("from") or {}).get("id")
         tg_post("answerCallbackQuery", {"callback_query_id": cb_id})
 
-        if data == "dep:back" and chat_id and message_id:
+        if data == "wl:withdraw" and chat_id and message_id:
+            edit_msg(
+                chat_id,
+                message_id,
+                "◆ <b>Withdraw</b>\n\n▸ Payout integration coming next.",
+                kb_wallet_inline(),
+            )
+        elif data == "dep:back" and chat_id and message_id:
             edit_msg(
                 chat_id,
                 message_id,
@@ -583,8 +648,7 @@ def webhook():
                     f"<b>Permanent Address (Tap to Copy):</b>\n"
                     f"<code>{address}</code>\n\n"
                     f"<blockquote>This is your personal permanent {coin_label} address. "
-                    f"Send only <b>{coin_label}</b> on the matching network. "
-                    f"Deposits credit automatically after confirmation.</blockquote>",
+                    f"Send only <b>{coin_label}</b> on the matching network.</blockquote>",
                     {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]},
                 )
             else:
@@ -608,7 +672,7 @@ def webhook():
                 edit_msg(
                     chat_id,
                     message_id,
-                    f"◆ <b>Swap {sym}</b>\n\n▸ Live rate unavailable right now. Try again.",
+                    f"◆ <b>Swap {sym}</b>\n\n▸ Live rate unavailable right now.",
                     {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
                 )
             else:
@@ -642,29 +706,18 @@ def webhook():
             bal = float((user or {}).get("balance_usd") or 0.0)
             price = get_spot_price(sym)
             if not price:
-                edit_msg(
-                    chat_id,
-                    message_id,
-                    "◆ <b>Swap Error</b>\n\n▸ Could not fetch live rate.",
-                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
-                )
+                edit_msg(chat_id, message_id, "◆ <b>Swap Error</b>\n\n▸ Rate error.", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
             elif bal < usd_amt:
                 edit_msg(
                     chat_id,
                     message_id,
-                    f"◆ <b>Insufficient Balance</b>\n\n"
-                    f"▸ <b>Required:</b> ${usd_amt:,.2f}\n"
-                    f"▸ <b>Available:</b> ${bal:,.2f}\n\n"
-                    f"Please deposit funds first to swap into <b>{sym}</b>.",
+                    f"◆ <b>Insufficient Balance</b>\n\n▸ Required: ${usd_amt:,.2f}\n▸ Available: ${bal:,.2f}",
                     {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
                 )
             else:
                 to_amt = usd_amt / price
                 swap_id = f"SWP-{secrets.token_hex(4).upper()}"
-                db_exec(
-                    "UPDATE users SET balance_usd = balance_usd - %s WHERE telegram_id = %s",
-                    (usd_amt, tg_id),
-                )
+                db_exec("UPDATE users SET balance_usd = balance_usd - %s WHERE telegram_id = %s", (usd_amt, tg_id))
                 db_exec(
                     "INSERT INTO swaps (swap_id, telegram_id, from_coin, to_coin, usd_amount, to_amount, rate) "
                     "VALUES (%s, %s, 'USDT', %s, %s, %s, %s)",
@@ -673,12 +726,13 @@ def webhook():
                 edit_msg(
                     chat_id,
                     message_id,
-                    f"◆ <b>Swap Executed</b>\n\n"
-                    f"▸ <b>Sold:</b> ${usd_amt:,.2f} USDT\n"
-                    f"▸ <b>Received:</b> {to_amt:.6f} {sym}\n"
-                    f"▸ <b>Rate:</b> ${price:,.4f} / {sym}\n"
-                    f"▸ <b>Swap ID:</b> <code>{swap_id}</code>",
+                    f"◆ <b>Swap Executed</b>\n\n▸ Sold: ${usd_amt:,.2f} USDT\n▸ Received: {to_amt:.6f} {sym}\n▸ Swap ID: <code>{swap_id}</code>",
                     {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
+                )
+                notify_admin(
+                    f"◆ <b>ADMIN ALERT · SWAP</b>\n\n"
+                    f"▸ <b>User:</b> <code>{user['prive_id']}</code>\n"
+                    f"▸ <b>Swapped:</b> ${usd_amt:,.2f} USDT → {to_amt:.6f} {sym}"
                 )
         return jsonify({"ok": True}), 200
 
@@ -694,7 +748,7 @@ def webhook():
         u_cnt = (db_exec("SELECT COUNT(*) AS c FROM users", fetch=True) or {}).get("c", 0)
         d_sum = float((db_exec("SELECT COALESCE(SUM(amount_usd),0) AS s FROM deposits WHERE status='paid'", fetch=True) or {}).get("s", 0))
         s_cnt = (db_exec("SELECT COUNT(*) AS c FROM swaps", fetch=True) or {}).get("c", 0)
-        recent = db_exec("SELECT prive_id, telegram_id, balance_usd FROM users ORDER BY created_at DESC LIMIT 5", fetchall=True) or []
+        recent = db_exec("SELECT prive_id, telegram_id, username, balance_usd FROM users ORDER BY created_at DESC LIMIT 5", fetchall=True) or []
         u_lines = "\n".join([f"▸ <code>{r['prive_id']}</code> · <code>{r['telegram_id']}</code> · ${float(r['balance_usd'] or 0):,.2f}" for r in recent]) or "▸ No users yet"
         send_msg(
             chat_id,
@@ -703,51 +757,64 @@ def webhook():
             f"▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n"
             f"▸ <b>Total Swaps:</b> {s_cnt}\n\n"
             f"<b>Recent Users:</b>\n{u_lines}\n\n"
-            f"<i>Manual Credit:</i> <code>/credit &lt;tg_id&gt; &lt;amount&gt;</code>",
+            f"<i>Manual Credit (PRV ID / @username / TG ID):</i>\n"
+            f"<code>/credit PRV-506707E6 100</code>",
             kb_member(),
         )
     elif text.startswith("/credit ") and tg_id == ADMIN_ID:
         parts = text.split()
-        if len(parts) == 3 and parts[1].isdigit():
-            target_id = int(parts[1])
-            amt = float(parts[2])
-            db_exec("UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s", (amt, target_id))
-            send_msg(chat_id, f"◆ <b>Credited</b>\n\n▸ +${amt:,.2f} added to <code>{target_id}</code>", kb_member())
+        if len(parts) == 3:
+            target = find_user_any(parts[1])
+            try:
+                amt = float(parts[2])
+            except ValueError:
+                amt = None
+            if target and amt is not None:
+                db_exec("UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s", (amt, target["telegram_id"]))
+                new_bal = float((get_user(target["telegram_id"]) or {}).get("balance_usd") or 0.0)
+                send_msg(
+                    chat_id,
+                    f"◆ <b>Balance Credited</b>\n\n"
+                    f"▸ <b>User:</b> <code>{target['prive_id']}</code>\n"
+                    f"▸ <b>Added:</b> +${amt:,.2f}\n"
+                    f"▸ <b>New Balance:</b> ${new_bal:,.2f}",
+                    kb_member(),
+                )
+            else:
+                send_msg(chat_id, "◆ User not found or invalid amount.\nExample: <code>/credit PRV-506707E6 100</code>", kb_member())
         else:
-            send_msg(chat_id, "Usage: <code>/credit &lt;tg_id&gt; &lt;amount&gt;</code>", kb_member())
+            send_msg(chat_id, "Example: <code>/credit PRV-506707E6 100</code>", kb_member())
     elif text == "/start":
         handle_start(chat_id, tg_id)
     elif text == "Create ID":
-        user = create_user(tg_id, tg_user.get("username"))
-        msg_text = (
-            "◆ <b>PRIVE ID Activated</b>\n\n"
-            "<blockquote>Welcome to PRIVE. Your private account is ready.</blockquote>\n\n"
+        user, is_new = create_user(tg_id, tg_user.get("username"))
+        if is_new:
+            uname = f"@{tg_user.get('username')}" if tg_user.get("username") else "No username"
+            notify_admin(
+                f"◆ <b>ADMIN ALERT · NEW USER</b>\n\n"
+                f"▸ <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n"
+                f"▸ <b>TG ID:</b> <code>{tg_id}</code>\n"
+                f"▸ <b>Username:</b> {uname}"
+            )
+        send_msg(
+            chat_id,
+            f"◆ <b>PRIVE ID Activated</b>\n\n"
+            f"<blockquote>Welcome to PRIVE. Your private account is ready.</blockquote>\n\n"
             f"▸ <b>ID:</b> <code>{user['prive_id']}</code>\n"
-            "▸ <b>Status:</b> Active\n"
-            "▸ <b>KYC:</b> Not Started\n\n"
-            "Use the menu below or tap <b>Open Wallet</b> to launch the app."
+            f"▸ <b>Status:</b> Active\n"
+            f"▸ <b>KYC:</b> Not Started",
+            kb_member(),
         )
-        send_msg(chat_id, msg_text, kb_member())
     elif text == "Support":
         send_msg(
             chat_id,
             f"◆ <b>PRIVE Support</b>\n\n▸ Official Help: <a href=\"{SUPPORT_LINK}\">@privein</a>  ↗",
             kb_guest() if not get_user(tg_id) else kb_member(),
         )
-    elif text == "Balance":
+        elif text == "Balance":
         user = get_user(tg_id)
         if user:
-            bal = float(user.get("balance_usd") or 0.0)
-            prices_text = get_live_prices()
-            send_msg(
-                chat_id,
-                f"◆ <b>Your Balance</b>\n\n"
-                f"<b>${bal:,.2f}</b>\n"
-                f"▸ <code>{user['prive_id']}</code>\n\n"
-                f"◆ <b>Live Market Rates</b>\n"
-                f"{prices_text}",
-                kb_member(),
-            )
+            send_msg(chat_id, format_wallet_card(user), kb_wallet_inline())
         else:
             handle_start(chat_id, tg_id)
     elif text == "Account":
