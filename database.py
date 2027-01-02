@@ -18,15 +18,19 @@ def init_db():
     from models import Base as ModelsBase  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
-    if not DATABASE_URL.startswith("sqlite"):
-        with engine.begin() as conn:
-            conn.execute(
-                text(
-                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status VARCHAR(32) DEFAULT 'active' NOT NULL"
-                )
-            )
-            conn.execute(
-                text(
-                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_status VARCHAR(32) DEFAULT 'pending' NOT NULL"
-                )
-            )
+    if DATABASE_URL.startswith("sqlite"):
+        return
+
+    migrations = [
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(128)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS first_name VARCHAR(128)",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status VARCHAR(32) DEFAULT 'active' NOT NULL",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS kyc_status VARCHAR(32) DEFAULT 'pending' NOT NULL",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW() NOT NULL",
+    ]
+    with engine.begin() as conn:
+        for stmt in migrations:
+            try:
+                conn.execute(text(stmt))
+            except Exception as exc:
+                print(f"[db-migrate] skipped ({stmt}): {exc}")
