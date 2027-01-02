@@ -238,28 +238,28 @@ def handle_start(chat_id, tg_user):
         check_access(chat_id, tg_user["id"], require_id=True)
         return
     banner_url = f"{APP_URL}/static/{BANNER_FILENAME}"
+    caption = (
+        "👋 <b>Welcome to PRIVE!</b>\n"
+        "Your private all-in-one digital ecosystem.\n"
+        "Hold, send, receive and swap USDT, BTC, ETH, SOL and more, and deal with a middleman on your side.\n\n"
+        "✨ <b>What you can do with PRIVE:</b>\n"
+        "Wallet | Send &amp; Receive | Swap | P2P\n"
+        "Secure Escrow | Middleman Service\n"
+        "Verified Groups | Brand Partnerships\n"
+        "Mini Apps (future tools)\n\n"
+        "🤝 <b>For Group Admins:</b>\n"
+        "Partner with PRIVE for middleman support and help keep your members' deals safer.\n\n"
+        "<b>More About Us:</b>\n"
+        "🔗 <a href=\"https://t.me/privenotices\">News</a> | "
+        "<a href=\"https://t.me/privehq\">Community</a> | "
+        "<a href=\"https://t.me/prive_network\">Channel</a>\n\n"
+        "⬇️ Open your PRIVE Wallet below!"
+    )
     if not user:
-        caption = (
-            "<b>WELCOME TO PRIVE ✨</b>\n\n"
-            "Your private digital ecosystem.\n\n"
-            "Manage your digital assets and access connected services through one platform.\n\n"
-            "💼 <b>Open Wallet</b>\nExplore the PRIVE app and its features.\n\n"
-            "🆔 <b>Create PRIVE ID</b>\nSet up your PRIVE account in seconds.\n\n"
-            "Private. Connected. Built for you."
-        )
         res = send_photo(chat_id, banner_url, caption, kb_guest_welcome())
         if not res.get("ok"):
             send_message(chat_id, caption, kb_guest_welcome())
     else:
-        total_usd = get_total_usd(get_balances(user["prive_id"]))
-        caption = (
-            "<b>WELCOME BACK 👋</b>\n\n"
-            "Good to have you back at PRIVE.\n\n"
-            f"💼 <b>Your Balance:</b> <b>$ {total_usd:,.2f}</b>\n"
-            f"ID: <code>{user['prive_id']}</code>\n\n"
-            "Open your wallet to view your assets and recent activity.\n\n"
-            "🛡️ Your account. Your control."
-        )
         res = send_photo(chat_id, banner_url, caption, kb_returning_welcome())
         if not res.get("ok"):
             send_message(chat_id, caption, kb_returning_welcome())
