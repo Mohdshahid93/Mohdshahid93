@@ -169,8 +169,6 @@ def init_db():
 
 
 init_db()
-
-
 def get_user(tg_id):
     return db_exec("SELECT * FROM users WHERE telegram_id = %s", (tg_id,), fetch=True)
 
@@ -209,11 +207,10 @@ def get_user_holdings(tg_id):
 
 
 def get_spot_price(sym):
-    headers = {"User-Agent": "Mozilla/5.0"}
     try:
         r = requests.get(
             f"https://api.coinbase.com/v2/prices/{sym}-USD/spot",
-            headers=headers,
+            headers={"User-Agent": "Mozilla/5.0"},
             timeout=6,
         )
         return float(r.json()["data"]["amount"])
@@ -238,10 +235,8 @@ def get_or_create_permanent_address(tg_id, pay_currency):
     )
     if saved and saved.get("pay_address"):
         return saved["pay_address"], None
-
     if not NOWPAYMENTS_API_KEY:
         return None, "NOWPAYMENTS_API_KEY missing"
-
     order_id = f"PRV-{tg_id}-{pay_currency.upper()}-PERM"
     payload = {
         "price_amount": 15.0,
@@ -251,14 +246,10 @@ def get_or_create_permanent_address(tg_id, pay_currency):
         "order_description": f"PRIVE Permanent {pay_currency.upper()} Address",
         "ipn_callback_url": f"{APP_URL}/nowpayments/ipn",
     }
-    headers = {
-        "x-api-key": NOWPAYMENTS_API_KEY,
-        "Content-Type": "application/json",
-    }
     try:
         r = requests.post(
             "https://api.nowpayments.io/v1/payment",
-            headers=headers,
+            headers={"x-api-key": NOWPAYMENTS_API_KEY, "Content-Type": "application/json"},
             json=payload,
             timeout=15,
         )
@@ -266,8 +257,7 @@ def get_or_create_permanent_address(tg_id, pay_currency):
         pay_address = data.get("pay_address")
         if pay_address:
             db_exec(
-                "INSERT INTO user_addresses (telegram_id, pay_currency, pay_address, order_id) "
-                "VALUES (%s, %s, %s, %s)",
+                "INSERT INTO user_addresses (telegram_id, pay_currency, pay_address, order_id) VALUES (%s, %s, %s, %s)",
                 (tg_id, pay_currency, pay_address, order_id),
             )
             return pay_address, None
@@ -277,11 +267,7 @@ def get_or_create_permanent_address(tg_id, pay_currency):
 
 
 def kb_guest():
-    return {
-        "keyboard": [[{"text": "Create ID"}, {"text": "Support"}]],
-        "resize_keyboard": True,
-        "is_persistent": True,
-    }
+    return {"keyboard": [[{"text": "Create ID"}, {"text": "Support"}]], "resize_keyboard": True, "is_persistent": True}
 
 
 def kb_member():
@@ -299,13 +285,8 @@ def kb_member():
 def kb_wallet_inline():
     return {
         "inline_keyboard": [
-            [
-                {"text": "Withdraw", "callback_data": "wl:withdraw"},
-                {"text": "Deposit", "callback_data": "dep:back"},
-            ],
-            [
-                {"text": "↗ Check All on Mini App", "web_app": {"url": APP_URL}},
-            ],
+            [{"text": "Withdraw", "callback_data": "wl:withdraw"}, {"text": "Deposit", "callback_data": "dep:back"}],
+            [{"text": "↗ Check All on Mini App", "web_app": {"url": APP_URL}}],
         ]
     }
 
@@ -313,30 +294,12 @@ def kb_wallet_inline():
 def kb_deposit_networks():
     return {
         "inline_keyboard": [
-            [
-                {"text": "USDT · TRC20", "callback_data": "net:usdttrc20"},
-                {"text": "USDT · BEP20", "callback_data": "net:usdtbsc"},
-            ],
-            [
-                {"text": "USDT · ERC20", "callback_data": "net:usdterc20"},
-                {"text": "USDT · SOL", "callback_data": "net:usdtsol"},
-            ],
-            [
-                {"text": "USDC · ERC20", "callback_data": "net:usdcerc20"},
-                {"text": "BTC", "callback_data": "net:btc"},
-            ],
-            [
-                {"text": "ETH", "callback_data": "net:eth"},
-                {"text": "SOL", "callback_data": "net:sol"},
-            ],
-            [
-                {"text": "TRX", "callback_data": "net:trx"},
-                {"text": "BNB · BEP20", "callback_data": "net:bnbbsc"},
-            ],
-            [
-                {"text": "LTC", "callback_data": "net:ltc"},
-                {"text": "TON", "callback_data": "net:ton"},
-            ],
+            [{"text": "USDT · TRC20", "callback_data": "net:usdttrc20"}, {"text": "USDT · BEP20", "callback_data": "net:usdtbsc"}],
+            [{"text": "USDT · ERC20", "callback_data": "net:usdterc20"}, {"text": "USDT · SOL", "callback_data": "net:usdtsol"}],
+            [{"text": "USDC · ERC20", "callback_data": "net:usdcerc20"}, {"text": "BTC", "callback_data": "net:btc"}],
+            [{"text": "ETH", "callback_data": "net:eth"}, {"text": "SOL", "callback_data": "net:sol"}],
+            [{"text": "TRX", "callback_data": "net:trx"}, {"text": "BNB · BEP20", "callback_data": "net:bnbbsc"}],
+            [{"text": "LTC", "callback_data": "net:ltc"}, {"text": "TON", "callback_data": "net:ton"}],
         ]
     }
 
@@ -344,40 +307,25 @@ def kb_deposit_networks():
 def kb_swap_coins():
     return {
         "inline_keyboard": [
-            [
-                {"text": "USDT → BTC", "callback_data": "sw:BTC"},
-                {"text": "USDT → ETH", "callback_data": "sw:ETH"},
-            ],
-            [
-                {"text": "USDT → SOL", "callback_data": "sw:SOL"},
-                {"text": "USDT → TRX", "callback_data": "sw:TRX"},
-            ],
-            [
-                {"text": "USDT → BNB", "callback_data": "sw:BNB"},
-            ],
+            [{"text": "USDT → BTC", "callback_data": "sw:BTC"}, {"text": "USDT → ETH", "callback_data": "sw:ETH"}],
+            [{"text": "USDT → SOL", "callback_data": "sw:SOL"}, {"text": "USDT → TRX", "callback_data": "sw:TRX"}],
+            [{"text": "USDT → BNB", "callback_data": "sw:BNB"}],
         ]
     }
+
+
 def tg_post(method, payload):
     if not BOT_TOKEN:
         return {}
     try:
-        return requests.post(
-            f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
-            json=payload,
-            timeout=30,
-        ).json()
+        return requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload, timeout=30).json()
     except Exception as e:
         print(f"TG {method} error:", e)
         return {}
 
 
 def send_msg(chat_id, text, reply_markup=None):
-    p = {
-        "chat_id": chat_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
+    p = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
     if reply_markup:
         p["reply_markup"] = reply_markup
     return tg_post("sendMessage", p)
@@ -389,13 +337,7 @@ def notify_admin(text):
 
 
 def edit_msg(chat_id, message_id, text, reply_markup=None):
-    p = {
-        "chat_id": chat_id,
-        "message_id": message_id,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
+    p = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
     if reply_markup:
         p["reply_markup"] = reply_markup
     return tg_post("editMessageText", p)
@@ -408,12 +350,7 @@ def send_start_photo(chat_id, caption, reply_markup):
             with open(local_path, "rb") as f:
                 r = requests.post(
                     f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-                    data={
-                        "chat_id": chat_id,
-                        "caption": caption,
-                        "parse_mode": "HTML",
-                        "reply_markup": json.dumps(reply_markup),
-                    },
+                    data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML", "reply_markup": json.dumps(reply_markup)},
                     files={"photo": f},
                     timeout=30,
                 )
@@ -453,8 +390,6 @@ def handle_start(chat_id, tg_id):
         "<a href=\"https://t.me/prive_network\">Channel</a>  ↗"
     )
     send_start_photo(chat_id, caption, kb_member() if user else kb_guest())
-
-
 @app.route("/api/me")
 def api_me():
     tg_id_str = request.args.get("tg_id", "").strip()
@@ -559,50 +494,25 @@ def nowpayments_ipn():
     if NOWPAYMENTS_IPN_SECRET:
         sig = request.headers.get("x-nowpayments-sig", "")
         sorted_body = json.dumps(data, separators=(",", ":"), sort_keys=True)
-        expected = hmac.new(
-            NOWPAYMENTS_IPN_SECRET.encode("utf-8"),
-            sorted_body.encode("utf-8"),
-            hashlib.sha512,
-        ).hexdigest()
+        expected = hmac.new(NOWPAYMENTS_IPN_SECRET.encode("utf-8"), sorted_body.encode("utf-8"), hashlib.sha512).hexdigest()
         if not hmac.compare_digest(sig, expected):
             return jsonify({"ok": False, "error": "invalid signature"}), 403
-
     order_id = data.get("order_id", "")
     payment_id = str(data.get("payment_id", order_id))
     payment_status = data.get("payment_status", "")
     amount_usd = float(data.get("price_amount") or data.get("actually_paid") or 0)
     pay_curr = str(data.get("pay_currency", "")).upper()
-
     if payment_status in ("finished", "confirmed") and order_id.startswith("PRV-"):
         parts = order_id.split("-")
         if len(parts) >= 2 and parts[1].isdigit():
             tg_id = int(parts[1])
             already = db_exec("SELECT * FROM deposits WHERE order_id = %s", (payment_id,), fetch=True)
             if not already:
-                db_exec(
-                    "INSERT INTO deposits (order_id, telegram_id, amount_usd, status, pay_currency) "
-                    "VALUES (%s, %s, %s, 'paid', %s)",
-                    (payment_id, tg_id, amount_usd, pay_curr),
-                )
-                db_exec(
-                    "UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s",
-                    (amount_usd, tg_id),
-                )
+                db_exec("INSERT INTO deposits (order_id, telegram_id, amount_usd, status, pay_currency) VALUES (%s, %s, %s, 'paid', %s)", (payment_id, tg_id, amount_usd, pay_curr))
+                db_exec("UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s", (amount_usd, tg_id))
                 u = get_user(tg_id) or {}
-                send_msg(
-                    tg_id,
-                    f"◆ <b>Deposit Confirmed</b>\n\n"
-                    f"▸ <b>Amount:</b> +${amount_usd:,.2f}\n"
-                    f"▸ <b>Asset:</b> {pay_curr}\n"
-                    f"▸ <b>Payment ID:</b> <code>{payment_id}</code>",
-                    kb_member(),
-                )
-                notify_admin(
-                    f"◆ <b>ADMIN ALERT · DEPOSIT</b>\n\n"
-                    f"▸ <b>User:</b> <code>{u.get('prive_id', tg_id)}</code> (<code>{tg_id}</code>)\n"
-                    f"▸ <b>Amount:</b> +${amount_usd:,.2f} ({pay_curr})\n"
-                    f"▸ <b>Payment ID:</b> <code>{payment_id}</code>"
-                )
+                send_msg(tg_id, f"◆ <b>Deposit Confirmed</b>\n\n▸ <b>Amount:</b> +${amount_usd:,.2f}\n▸ <b>Asset:</b> {pay_curr}\n▸ <b>Payment ID:</b> <code>{payment_id}</code>", kb_member())
+                notify_admin(f"◆ <b>ADMIN ALERT · DEPOSIT</b>\n\n▸ <b>User:</b> <code>{u.get('prive_id', tg_id)}</code> (<code>{tg_id}</code>)\n▸ <b>Amount:</b> +${amount_usd:,.2f} ({pay_curr})\n▸ <b>Payment ID:</b> <code>{payment_id}</code>")
     return jsonify({"ok": True}), 200
 
 
@@ -611,7 +521,6 @@ def webhook():
     if WEBHOOK_SECRET and request.headers.get("X-Telegram-Bot-Api-Secret-Token", "") != WEBHOOK_SECRET:
         return jsonify({"ok": False}), 403
     update = request.get_json(silent=True) or {}
-
     if "callback_query" in update:
         cb = update["callback_query"]
         cb_id = cb.get("id")
@@ -621,84 +530,29 @@ def webhook():
         message_id = msg.get("message_id")
         tg_id = (cb.get("from") or {}).get("id")
         tg_post("answerCallbackQuery", {"callback_query_id": cb_id})
-
         if data == "wl:withdraw" and chat_id and message_id:
-            edit_msg(
-                chat_id,
-                message_id,
-                "◆ <b>Withdraw</b>\n\n▸ Payout integration coming next.",
-                kb_wallet_inline(),
-            )
+            edit_msg(chat_id, message_id, "◆ <b>Withdraw</b>\n\n▸ Payout integration coming next.", kb_wallet_inline())
         elif data == "dep:back" and chat_id and message_id:
-            edit_msg(
-                chat_id,
-                message_id,
-                "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:",
-                kb_deposit_networks(),
-            )
+            edit_msg(chat_id, message_id, "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:", kb_deposit_networks())
         elif data.startswith("net:") and chat_id and message_id and tg_id:
             coin_code = data.split(":")[1]
             coin_label = COINS.get(coin_code, coin_code.upper())
             address, err = get_or_create_permanent_address(tg_id, coin_code)
             if address:
-                edit_msg(
-                    chat_id,
-                    message_id,
-                    f"◆ <b>{coin_label} Deposit Address</b>\n\n"
-                    f"<b>Permanent Address (Tap to Copy):</b>\n"
-                    f"<code>{address}</code>\n\n"
-                    f"<blockquote>This is your personal permanent {coin_label} address. "
-                    f"Send only <b>{coin_label}</b> on the matching network.</blockquote>",
-                    {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]},
-                )
+                edit_msg(chat_id, message_id, f"◆ <b>{coin_label} Deposit Address</b>\n\n<b>Permanent Address (Tap to Copy):</b>\n<code>{address}</code>\n\n<blockquote>This is your personal permanent {coin_label} address. Send only <b>{coin_label}</b> on the matching network.</blockquote>", {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]})
             else:
-                edit_msg(
-                    chat_id,
-                    message_id,
-                    f"◆ <b>{coin_label} Unavailable</b>\n\n▸ {err}",
-                    {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]},
-                )
+                edit_msg(chat_id, message_id, f"◆ <b>{coin_label} Unavailable</b>\n\n▸ {err}", {"inline_keyboard": [[{"text": "← Back to Networks", "callback_data": "dep:back"}]]})
         elif data == "sw:back" and chat_id and message_id:
-            edit_msg(
-                chat_id,
-                message_id,
-                "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:",
-                kb_swap_coins(),
-            )
+            edit_msg(chat_id, message_id, "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:", kb_swap_coins())
         elif data.startswith("sw:") and chat_id and message_id and tg_id:
             sym = data.split(":")[1]
             price = get_spot_price(sym)
             if not price:
-                edit_msg(
-                    chat_id,
-                    message_id,
-                    f"◆ <b>Swap {sym}</b>\n\n▸ Live rate unavailable right now.",
-                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
-                )
+                edit_msg(chat_id, message_id, f"◆ <b>Swap {sym}</b>\n\n▸ Live rate unavailable right now.", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
             else:
                 user = get_user(tg_id)
                 bal = float((user or {}).get("balance_usd") or 0.0)
-                edit_msg(
-                    chat_id,
-                    message_id,
-                    f"◆ <b>Swap USDT → {sym}</b>\n\n"
-                    f"▸ <b>Live Rate:</b> 1 {sym} = ${price:,.4f}\n"
-                    f"▸ <b>Available Balance:</b> ${bal:,.2f}\n\n"
-                    f"Select USD amount to convert:",
-                    {
-                        "inline_keyboard": [
-                            [
-                                {"text": "$5", "callback_data": f"swgo:{sym}:5"},
-                                {"text": "$10", "callback_data": f"swgo:{sym}:10"},
-                            ],
-                            [
-                                {"text": "$25", "callback_data": f"swgo:{sym}:25"},
-                                {"text": "$50", "callback_data": f"swgo:{sym}:50"},
-                            ],
-                            [{"text": "← Back to Swap", "callback_data": "sw:back"}],
-                        ]
-                    },
-                )
+                edit_msg(chat_id, message_id, f"◆ <b>Swap USDT → {sym}</b>\n\n▸ <b>Live Rate:</b> 1 {sym} = ${price:,.4f}\n▸ <b>Available Balance:</b> ${bal:,.2f}\n\nSelect USD amount to convert:", {"inline_keyboard": [[{"text": "$5", "callback_data": f"swgo:{sym}:5"}, {"text": "$10", "callback_data": f"swgo:{sym}:10"}], [{"text": "$25", "callback_data": f"swgo:{sym}:25"}, {"text": "$50", "callback_data": f"swgo:{sym}:50"}], [{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
         elif data.startswith("swgo:") and chat_id and message_id and tg_id:
             _, sym, amt_str = data.split(":")
             usd_amt = float(amt_str)
@@ -708,34 +562,15 @@ def webhook():
             if not price:
                 edit_msg(chat_id, message_id, "◆ <b>Swap Error</b>\n\n▸ Rate error.", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
             elif bal < usd_amt:
-                edit_msg(
-                    chat_id,
-                    message_id,
-                    f"◆ <b>Insufficient Balance</b>\n\n▸ Required: ${usd_amt:,.2f}\n▸ Available: ${bal:,.2f}",
-                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
-                )
+                edit_msg(chat_id, message_id, f"◆ <b>Insufficient Balance</b>\n\n▸ Required: ${usd_amt:,.2f}\n▸ Available: ${bal:,.2f}", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
             else:
                 to_amt = usd_amt / price
                 swap_id = f"SWP-{secrets.token_hex(4).upper()}"
                 db_exec("UPDATE users SET balance_usd = balance_usd - %s WHERE telegram_id = %s", (usd_amt, tg_id))
-                db_exec(
-                    "INSERT INTO swaps (swap_id, telegram_id, from_coin, to_coin, usd_amount, to_amount, rate) "
-                    "VALUES (%s, %s, 'USDT', %s, %s, %s, %s)",
-                    (swap_id, tg_id, sym, usd_amt, to_amt, price),
-                )
-                edit_msg(
-                    chat_id,
-                    message_id,
-                    f"◆ <b>Swap Executed</b>\n\n▸ Sold: ${usd_amt:,.2f} USDT\n▸ Received: {to_amt:.6f} {sym}\n▸ Swap ID: <code>{swap_id}</code>",
-                    {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]},
-                )
-                notify_admin(
-                    f"◆ <b>ADMIN ALERT · SWAP</b>\n\n"
-                    f"▸ <b>User:</b> <code>{user['prive_id']}</code>\n"
-                    f"▸ <b>Swapped:</b> ${usd_amt:,.2f} USDT → {to_amt:.6f} {sym}"
-                )
+                db_exec("INSERT INTO swaps (swap_id, telegram_id, from_coin, to_coin, usd_amount, to_amount, rate) VALUES (%s, %s, 'USDT', %s, %s, %s, %s)", (swap_id, tg_id, sym, usd_amt, to_amt, price))
+                edit_msg(chat_id, message_id, f"◆ <b>Swap Executed</b>\n\n▸ Sold: ${usd_amt:,.2f} USDT\n▸ Received: {to_amt:.6f} {sym}\n▸ Swap ID: <code>{swap_id}</code>", {"inline_keyboard": [[{"text": "← Back to Swap", "callback_data": "sw:back"}]]})
+                notify_admin(f"◆ <b>ADMIN ALERT · SWAP</b>\n\n▸ <b>User:</b> <code>{user['prive_id']}</code>\n▸ <b>Swapped:</b> ${usd_amt:,.2f} USDT → {to_amt:.6f} {sym}")
         return jsonify({"ok": True}), 200
-
     msg = update.get("message") or {}
     chat_id = (msg.get("chat") or {}).get("id")
     text = (msg.get("text") or "").strip()
@@ -743,24 +578,13 @@ def webhook():
     tg_id = tg_user.get("id")
     if not chat_id or not tg_id:
         return jsonify({"ok": True}), 200
-
     if text == "/admin" and tg_id == ADMIN_ID:
         u_cnt = (db_exec("SELECT COUNT(*) AS c FROM users", fetch=True) or {}).get("c", 0)
         d_sum = float((db_exec("SELECT COALESCE(SUM(amount_usd),0) AS s FROM deposits WHERE status='paid'", fetch=True) or {}).get("s", 0))
         s_cnt = (db_exec("SELECT COUNT(*) AS c FROM swaps", fetch=True) or {}).get("c", 0)
-        recent = db_exec("SELECT prive_id, telegram_id, username, balance_usd FROM users ORDER BY created_at DESC LIMIT 5", fetchall=True) or []
+        recent = db_exec("SELECT prive_id, telegram_id, balance_usd FROM users ORDER BY created_at DESC LIMIT 5", fetchall=True) or []
         u_lines = "\n".join([f"▸ <code>{r['prive_id']}</code> · <code>{r['telegram_id']}</code> · ${float(r['balance_usd'] or 0):,.2f}" for r in recent]) or "▸ No users yet"
-        send_msg(
-            chat_id,
-            f"◆ <b>PRIVE Admin Panel</b>\n\n"
-            f"▸ <b>Total Users:</b> {u_cnt}\n"
-            f"▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n"
-            f"▸ <b>Total Swaps:</b> {s_cnt}\n\n"
-            f"<b>Recent Users:</b>\n{u_lines}\n\n"
-            f"<i>Manual Credit (PRV ID / @username / TG ID):</i>\n"
-            f"<code>/credit PRV-506707E6 100</code>",
-            kb_member(),
-        )
+        send_msg(chat_id, f"◆ <b>PRIVE Admin Panel</b>\n\n▸ <b>Total Users:</b> {u_cnt}\n▸ <b>Total Deposits:</b> ${d_sum:,.2f}\n▸ <b>Total Swaps:</b> {s_cnt}\n\n<b>Recent Users:</b>\n{u_lines}\n\n<i>Manual Credit (PRV ID / @username / TG ID):</i>\n<code>/credit PRV-506707E6 100</code>", kb_member())
     elif text.startswith("/credit ") and tg_id == ADMIN_ID:
         parts = text.split()
         if len(parts) == 3:
@@ -772,14 +596,7 @@ def webhook():
             if target and amt is not None:
                 db_exec("UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s", (amt, target["telegram_id"]))
                 new_bal = float((get_user(target["telegram_id"]) or {}).get("balance_usd") or 0.0)
-                send_msg(
-                    chat_id,
-                    f"◆ <b>Balance Credited</b>\n\n"
-                    f"▸ <b>User:</b> <code>{target['prive_id']}</code>\n"
-                    f"▸ <b>Added:</b> +${amt:,.2f}\n"
-                    f"▸ <b>New Balance:</b> ${new_bal:,.2f}",
-                    kb_member(),
-                )
+                send_msg(chat_id, f"◆ <b>Balance Credited</b>\n\n▸ <b>User:</b> <code>{target['prive_id']}</code>\n▸ <b>Added:</b> +${amt:,.2f}\n▸ <b>New Balance:</b> ${new_bal:,.2f}", kb_member())
             else:
                 send_msg(chat_id, "◆ User not found or invalid amount.\nExample: <code>/credit PRV-506707E6 100</code>", kb_member())
         else:
@@ -790,28 +607,11 @@ def webhook():
         user, is_new = create_user(tg_id, tg_user.get("username"))
         if is_new:
             uname = f"@{tg_user.get('username')}" if tg_user.get("username") else "No username"
-            notify_admin(
-                f"◆ <b>ADMIN ALERT · NEW USER</b>\n\n"
-                f"▸ <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n"
-                f"▸ <b>TG ID:</b> <code>{tg_id}</code>\n"
-                f"▸ <b>Username:</b> {uname}"
-            )
-        send_msg(
-            chat_id,
-            f"◆ <b>PRIVE ID Activated</b>\n\n"
-            f"<blockquote>Welcome to PRIVE. Your private account is ready.</blockquote>\n\n"
-            f"▸ <b>ID:</b> <code>{user['prive_id']}</code>\n"
-            f"▸ <b>Status:</b> Active\n"
-            f"▸ <b>KYC:</b> Not Started",
-            kb_member(),
-        )
+            notify_admin(f"◆ <b>ADMIN ALERT · NEW USER</b>\n\n▸ <b>PRIVE ID:</b> <code>{user['prive_id']}</code>\n▸ <b>TG ID:</b> <code>{tg_id}</code>\n▸ <b>Username:</b> {uname}")
+        send_msg(chat_id, f"◆ <b>PRIVE ID Activated</b>\n\n<blockquote>Welcome to PRIVE. Your private account is ready.</blockquote>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> Active\n▸ <b>KYC:</b> Not Started", kb_member())
     elif text == "Support":
-        send_msg(
-            chat_id,
-            f"◆ <b>PRIVE Support</b>\n\n▸ Official Help: <a href=\"{SUPPORT_LINK}\">@privein</a>  ↗",
-            kb_guest() if not get_user(tg_id) else kb_member(),
-        )
-        elif text == "Balance":
+        send_msg(chat_id, f"◆ <b>PRIVE Support</b>\n\n▸ Official Help: <a href=\"{SUPPORT_LINK}\">@privein</a>  ↗", kb_guest() if not get_user(tg_id) else kb_member())
+    elif text == "Balance":
         user = get_user(tg_id)
         if user:
             send_msg(chat_id, format_wallet_card(user), kb_wallet_inline())
@@ -820,42 +620,23 @@ def webhook():
     elif text == "Account":
         user = get_user(tg_id)
         if user:
-            send_msg(
-                chat_id,
-                f"◆ <b>My Account</b>\n\n"
-                f"▸ <b>ID:</b> <code>{user['prive_id']}</code>\n"
-                f"▸ <b>Status:</b> {user['status'].title()}\n"
-                f"▸ <b>KYC:</b> {user['kyc_status']}",
-                kb_member(),
-            )
+            send_msg(chat_id, f"◆ <b>My Account</b>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> {user['status'].title()}\n▸ <b>KYC:</b> {user['kyc_status']}", kb_member())
         else:
             handle_start(chat_id, tg_id)
     elif text == "Deposit":
         user = get_user(tg_id)
         if user:
-            send_msg(
-                chat_id,
-                "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:",
-                kb_deposit_networks(),
-            )
+            send_msg(chat_id, "◆ <b>Deposit Funds</b>\n\nSelect a coin &amp; network to view your permanent deposit address:", kb_deposit_networks())
         else:
             handle_start(chat_id, tg_id)
     elif text == "Swap":
         user = get_user(tg_id)
         if user:
-            send_msg(
-                chat_id,
-                "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:",
-                kb_swap_coins(),
-            )
+            send_msg(chat_id, "◆ <b>Instant Swap (0% Fee)</b>\n\nSelect the pair to preview live Coinbase spot rate:", kb_swap_coins())
         else:
             handle_start(chat_id, tg_id)
     elif text == "Withdraw":
-        send_msg(
-            chat_id,
-            "◆ <b>Withdraw</b>\n\n▸ Coming next — payout integration pending.",
-            kb_member(),
-        )
+        send_msg(chat_id, "◆ <b>Withdraw</b>\n\n▸ Coming next — payout integration pending.", kb_member())
     else:
         handle_start(chat_id, tg_id)
     return jsonify({"ok": True}), 200
