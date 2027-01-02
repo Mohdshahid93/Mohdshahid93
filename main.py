@@ -20,12 +20,14 @@ if USE_PG:
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
 
+
 def get_db():
     if USE_PG:
         return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
 
 def db_exec(query, params=(), fetch=False):
     if not USE_PG:
@@ -38,6 +40,7 @@ def db_exec(query, params=(), fetch=False):
     cur.close()
     conn.close()
     return res
+
 
 def init_db():
     if USE_PG:
@@ -63,10 +66,13 @@ def init_db():
         )
         """)
 
+
 init_db()
+
 
 def get_user(tg_id):
     return db_exec("SELECT * FROM users WHERE telegram_id = %s", (tg_id,), fetch=True)
+
 
 def create_user(tg_id, username):
     existing = get_user(tg_id)
@@ -79,12 +85,37 @@ def create_user(tg_id, username):
     )
     return get_user(tg_id)
 
+
+def get_live_prices():
+    symbols = {
+        "BTC": "BTCUSDT",
+        "ETH": "ETHUSDT",
+        "SOL": "SOLUSDT",
+        "TRX": "TRXUSDT",
+        "BNB": "BNBUSDT",
+    }
+    lines = []
+    for name, pair in symbols.items():
+        try:
+            r = requests.get(
+                f"https://api.binance.com/api/v3/ticker/price?symbol={pair}",
+                timeout=5,
+            )
+            price = float(r.json().get("price", 0))
+            if price >= 100:
+                lines.append(f"▸ <b>{name}:</b> ${price:,.2f}")
+            else:
+                lines.append(f"▸ <b>{name}:</b> ${price:,.4f}")
+        except Exception:
+            lines.append(f"▸ <b>{name}:</b> N/A")
+    return "\n".join(lines)
 def kb_guest():
     return {
         "keyboard": [[{"text": "Create ID"}, {"text": "Support"}]],
         "resize_keyboard": True,
         "is_persistent": True,
     }
+
 
 def kb_member():
     return {
@@ -96,20 +127,32 @@ def kb_member():
         "is_persistent": True,
     }
 
+
 def tg_post(method, payload):
     if not BOT_TOKEN:
         return {}
     try:
-        return requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload, timeout=30).json()
+        return requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+            json=payload,
+            timeout=30,
+        ).json()
     except Exception as e:
         print(f"TG {method} error:", e)
         return {}
 
+
 def send_msg(chat_id, text, reply_markup=None):
-    p = {"chat_id": chat_id, "text": text, "parse_mode": "HTML", "disable_web_page_preview": True}
+    p = {
+        "chat_id": chat_id,
+        "text": text,
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
     if reply_markup:
         p["reply_markup"] = reply_markup
     return tg_post("sendMessage", p)
+
 
 def send_start_photo(chat_id, caption, reply_markup):
     local_path = os.path.join(BASE_DIR, "static", BANNER_FILENAME)
@@ -118,7 +161,12 @@ def send_start_photo(chat_id, caption, reply_markup):
             with open(local_path, "rb") as f:
                 r = requests.post(
                     f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
-                    data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML", "reply_markup": json.dumps(reply_markup)},
+                    data={
+                        "chat_id": chat_id,
+                        "caption": caption,
+                        "parse_mode": "HTML",
+                        "reply_markup": json.dumps(reply_markup),
+                    },
                     files={"photo": f},
                     timeout=30,
                 )
@@ -127,6 +175,7 @@ def send_start_photo(chat_id, caption, reply_markup):
         except Exception as e:
             print("sendPhoto error:", e)
     send_msg(chat_id, caption, reply_markup)
+
 
 def handle_start(chat_id, tg_id):
     user = get_user(tg_id)
@@ -142,9 +191,11 @@ def handle_start(chat_id, tg_id):
     )
     send_start_photo(chat_id, caption, kb_member() if user else kb_guest())
 
+
 @app.route("/health")
 def health():
     return jsonify({"status": "ok", "db": "postgres" if USE_PG else "sqlite"}), 200
+
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
@@ -181,7 +232,16 @@ def webhook():
     elif text == "Balance":
         user = get_user(tg_id)
         if user:
-            send_msg(chat_id, f"◆ <b>Your Balance</b>\n\n<b>$0.00</b>\n▸ <code>{user['prive_id']}</code>", kb_member())
+            prices_text = get_live_prices()
+            send_msg(
+                chat_id,
+                f"◆ <b>Your Balance</b>\n\n"
+                f"<b>$0.00</b>\n"
+                f"▸ <code>{user['prive_id']}</code>\n\n"
+                f"◆ <b>Live Market Rates</b>\n"
+                f"{prices_text}",
+                kb_member(),
+            )
         else:
             handle_start(chat_id, tg_id)
     elif text == "Account":
@@ -189,16 +249,24 @@ def webhook():
         if user:
             send_msg(
                 chat_id,
-                f"◆ <b>My Account</b>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> {user['status'].title()}\n▸ <b>KYC:</b> {user['kyc_status']}",
+                f"◆ <b>My Account</b>\n\n"
+                f"▸ <b>ID:</b> <code>{user['prive_id']}</code>\n"
+                f"▸ <b>Status:</b> {user['status'].title()}\n"
+                f"▸ <b>KYC:</b> {user['kyc_status']}",
                 kb_member(),
             )
         else:
             handle_start(chat_id, tg_id)
     elif text in ("Deposit", "Withdraw"):
-        send_msg(chat_id, f"◆ <b>{text}</b>\n\n▸ Coming soon — provider integration pending.", kb_member())
+        send_msg(
+            chat_id,
+            f"◆ <b>{text}</b>\n\n▸ Coming soon — provider integration pending.",
+            kb_member(),
+        )
     else:
         handle_start(chat_id, tg_id)
     return jsonify({"ok": True}), 200
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
