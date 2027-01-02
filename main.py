@@ -7,48 +7,76 @@ from flask import Flask, request, jsonify
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "PRIVE_Wallet_2027_Secure_91xK7p").strip()
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_PATH = os.environ.get("DB_PATH", "prive_wallet.db")
 BANNER_FILENAME = "banner.png"
 SUPPORT_LINK = "https://t.me/privein"
+
+USE_PG = bool(DATABASE_URL)
+if USE_PG:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
 
 def get_db():
+    if USE_PG:
+        return psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
-def init_db():
+def db_exec(query, params=(), fetch=False):
+    if not USE_PG:
+        query = query.replace("%s", "?")
     conn = get_db()
-    conn.execute("""
-    CREATE TABLE IF NOT EXISTS users (
-        telegram_id INTEGER PRIMARY KEY,
-        username TEXT,
-        prive_id TEXT UNIQUE,
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )
-    """)
+    cur = conn.cursor()
+    cur.execute(query, params)
+    res = cur.fetchone() if fetch else None
     conn.commit()
+    cur.close()
     conn.close()
+    return res
+
+def init_db():
+    if USE_PG:
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS users (
+            telegram_id BIGINT PRIMARY KEY,
+            username TEXT,
+            prive_id TEXT UNIQUE,
+            status TEXT DEFAULT 'active',
+            kyc_status TEXT DEFAULT 'Not Started',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+    else:
+        db_exec("""
+        CREATE TABLE IF NOT EXISTS users (
+            telegram_id INTEGER PRIMARY KEY,
+            username TEXT,
+            prive_id TEXT UNIQUE,
+            status TEXT DEFAULT 'active',
+            kyc_status TEXT DEFAULT 'Not Started',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
 
 init_db()
 
 def get_user(tg_id):
-    conn = get_db()
-    row = conn.execute("SELECT * FROM users WHERE telegram_id = ?", (tg_id,)).fetchone()
-    conn.close()
-    return row
+    return db_exec("SELECT * FROM users WHERE telegram_id = %s", (tg_id,), fetch=True)
 
 def create_user(tg_id, username):
     existing = get_user(tg_id)
     if existing:
         return existing
     prive_id = f"PRV-{secrets.token_hex(4).upper()}"
-    conn = get_db()
-    conn.execute("INSERT INTO users (telegram_id, username, prive_id) VALUES (?, ?, ?)", (tg_id, username or "", prive_id))
-    conn.commit()
-    conn.close()
+    db_exec(
+        "INSERT INTO users (telegram_id, username, prive_id) VALUES (%s, %s, %s)",
+        (tg_id, username or "", prive_id),
+    )
     return get_user(tg_id)
 
 def kb_guest():
@@ -116,7 +144,7 @@ def handle_start(chat_id, tg_id):
 
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok"}), 200
+    return jsonify({"status": "ok", "db": "postgres" if USE_PG else "sqlite"}), 200
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
@@ -161,7 +189,7 @@ def webhook():
         if user:
             send_msg(
                 chat_id,
-                f"◆ <b>My Account</b>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> Active\n▸ <b>KYC:</b> Not Started",
+                f"◆ <b>My Account</b>\n\n▸ <b>ID:</b> <code>{user['prive_id']}</code>\n▸ <b>Status:</b> {user['status'].title()}\n▸ <b>KYC:</b> {user['kyc_status']}",
                 kb_member(),
             )
         else:
