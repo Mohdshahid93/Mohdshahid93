@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import hmac
 import hashlib
 import sqlite3
@@ -52,6 +53,7 @@ if USE_PG:
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"), static_url_path="/static")
+_PRICE_CACHE = {"ts": 0.0, "data": {}}
 
 
 def get_db():
@@ -261,24 +263,25 @@ def get_user_history(tg_id):
     return items[:15]
 
 
-def get_spot_price(sym):
-    try:
-        r = requests.get(
-            f"https://api.coinbase.com/v2/prices/{sym}-USD/spot",
-            headers={"User-Agent": "Mozilla/5.0"},
-            timeout=6,
-        )
-        return float(r.json()["data"]["amount"])
-    except Exception:
-        return None
-
-
 def get_live_prices_dict():
+    now = time.time()
+    if _PRICE_CACHE["data"] and (now - _PRICE_CACHE["ts"]) < 60:
+        return _PRICE_CACHE["data"]
     out = {}
     for sym in SWAP_COINS:
-        p = get_spot_price(sym)
-        if p is not None:
-            out[sym] = p
+        try:
+            r = requests.get(
+                f"https://api.coinbase.com/v2/prices/{sym}-USD/spot",
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=2.5,
+            )
+            out[sym] = float(r.json()["data"]["amount"])
+        except Exception:
+            if sym in _PRICE_CACHE["data"]:
+                out[sym] = _PRICE_CACHE["data"][sym]
+    if out:
+        _PRICE_CACHE["ts"] = now
+        _PRICE_CACHE["data"] = out
     return out
 
 
@@ -299,7 +302,7 @@ def cn_estimate(from_sym, to_sym, amount):
                 "fromAmount": str(amount),
                 "flow": "standard",
             },
-            timeout=10,
+            timeout=3,
         )
         data = r.json()
         if "toAmount" in data:
@@ -328,7 +331,7 @@ def cn_create_exchange(from_sym, to_sym, amount, payout_address):
             "https://api.changenow.io/v2/exchange",
             headers={"x-changenow-api-key": CHANGENOW_API_KEY, "Content-Type": "application/json"},
             json=payload,
-            timeout=15,
+            timeout=4,
         )
         data = r.json()
         if data.get("id") and data.get("payinAddress"):
@@ -346,7 +349,7 @@ def cn_get_status(exchange_id):
             "https://api.changenow.io/v2/exchange/by-id",
             headers={"x-changenow-api-key": CHANGENOW_API_KEY},
             params={"id": exchange_id},
-            timeout=10,
+            timeout=3,
         )
         return r.json(), None
     except Exception as e:
@@ -393,7 +396,7 @@ def get_or_create_permanent_address(tg_id, pay_currency):
             "https://api.nowpayments.io/v1/payment",
             headers={"x-api-key": NOWPAYMENTS_API_KEY, "Content-Type": "application/json"},
             json=payload,
-            timeout=15,
+            timeout=4,
         )
         data = r.json()
         pay_address = data.get("pay_address")
@@ -460,7 +463,7 @@ def tg_post(method, payload):
     if not BOT_TOKEN:
         return {}
     try:
-        return requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload, timeout=30).json()
+        return requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}", json=payload, timeout=5).json()
     except Exception as e:
         print(f"TG {method} error:", e)
         return {}
@@ -494,7 +497,7 @@ def send_start_photo(chat_id, caption, reply_markup):
                     f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
                     data={"chat_id": chat_id, "caption": caption, "parse_mode": "HTML", "reply_markup": json.dumps(reply_markup)},
                     files={"photo": f},
-                    timeout=30,
+                    timeout=6,
                 )
             if r.json().get("ok"):
                 return
@@ -801,6 +804,11 @@ def mini_app():
                 '<div class="row"><div><div class="sym">' + i.type + ' · ' + i.title + '</div><div class="sub">' + i.sub + '</div></div><div class="val sub">' + i.status + '</div></div>'
               ).join("");
             }
+          })
+          .catch(() => {
+            document.getElementById("statusBadge").innerText = "Offline";
+            document.getElementById("priveId").innerText = "ID: Retry";
+            document.getElementById("homeAssets").innerHTML = '<p class="sub">Could not load assets. Reopen wallet.</p>';
           });
       </script>
     </body>
@@ -880,7 +888,7 @@ def webhook():
             user = get_user(tg_id)
             bal = float((user or {}).get("balance_usd") or 0.0)
             if bal < usd_amt:
-                edit_msg(chat_id, message_id, f"◆ <b>Insufficient Balance</b>\n\n▸ <b>Required:</b> ${usd_amt:,.2f} USDT\n▸ <b>Available:</b> ${bal:,.2f} USDT", {"inline_keyboard": [[{"text": "Deposit", "callback_data": "dep:back"}, {"text": "← Back", "callback_data": "sw:back"}]]})
+                edit_msg(chat_id, message_id, f"◆ <b>Insufficient Balance</b>\n\n▸ <b>Required:</b> ${usd_amt:,.2f} USDT\n▸ <b>Available:</b>${bal:,.2f} USDT", {"inline_keyboard": [[{"text": "Deposit", "callback_data": "dep:back"}, {"text": "← Back", "callback_data": "sw:back"}]]})
                 return jsonify({"ok": True}), 200
             est, err = cn_estimate("USDT", sym, usd_amt)
             if err or not est:
@@ -923,7 +931,7 @@ def webhook():
             if target and amt is not None:
                 db_exec("UPDATE users SET balance_usd = COALESCE(balance_usd, 0) + %s WHERE telegram_id = %s", (amt, target["telegram_id"]))
                 new_bal = float((get_user(target["telegram_id"]) or {}).get("balance_usd") or 0.0)
-                send_msg(chat_id, f"◆ <b>Balance Credited</b>\n\n▸ <b>User:</b> <code>{target['prive_id']}</code>\n▸ <b>Added:</b> +${amt:,.2f}\n▸ <b>New USDT:</b> ${new_bal:,.2f}", kb_member())
+                send_msg(chat_id, f"◆ <b>Balance Credited</b>\n\n▸ <b>User:</b> <code>{target['prive_id']}</code>\n▸ <b>Added:</b> +${amt:,.2f}\n▸ <b>New USDT:</b>${new_bal:,.2f}", kb_member())
             else:
                 send_msg(chat_id, "◆ User not found or invalid amount.", kb_member())
     elif text == "/start":
@@ -984,8 +992,3 @@ def webhook():
                     notify_admin(f"◆ <b>ADMIN ALERT · REAL SWAP ORDER</b>\n\n▸ <b>User:</b> <code>{u.get('prive_id', tg_id)}</code>\n▸ <b>Order ID:</b> <code>{ex_id}</code>\n▸ <b>Pair:</b> {usd_amt:.2f} USDT → {to_coin}")
         else:
             send_msg(chat_id, "◆ Use the menu buttons below to navigate.", kb_member() if get_user(tg_id) else kb_guest())
-    return jsonify({"ok": True}), 200
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
