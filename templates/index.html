@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PRIVE Wallet</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <main class="app">
+    <header class="hero">
+      <img src="/{{ banner_path }}" alt="PRIVE Wallet" class="banner" />
+      <h1>PRIVE Wallet</h1>
+      <p class="sub">@{{ bot_username }} · Provider-backed Mini App</p>
+    </header>
+
+    <section class="card" id="profile-card">
+      <div class="row">
+        <span id="user-name">Connecting...</span>
+        <span class="badge" id="kyc-status">pending</span>
+      </div>
+      <div class="muted" id="auth-hint">Verifying Telegram session...</div>
+    </section>
+
+    <section class="card">
+      <h2>Balances</h2>
+      <div id="balances-grid" class="grid"></div>
+    </section>
+
+    <section class="card actions">
+      <button data-action="deposit">Deposit</button>
+      <button data-action="withdraw">Withdraw</button>
+      <button data-action="swap">Swap</button>
+    </section>
+
+    <section class="card">
+      <h2>Support (@{{ support_username }})</h2>
+      <textarea id="support-msg" rows="2" placeholder="Describe your issue..."></textarea>
+      <button id="send-support">Send Ticket</button>
+      <div id="status-log" class="muted"></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
